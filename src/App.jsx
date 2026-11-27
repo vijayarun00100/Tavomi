@@ -1,0 +1,1388 @@
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { receiptCommand } from "./receiptCommand";
+import { asksToAddDocument } from "./voice";
+import {
+  BackHandler,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView,
+  StatusBar,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import {
+  TabRouter,
+  createNavigatorFactory,
+  useNavigationBuilder,
+} from "@react-navigation/native";
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import { useTavomi } from "./useTavomi";
+import { isUrgent, supportContacts, wantsSupport } from "./safety";
+import {
+  Button,
+  C,
+  Hit,
+  Icon,
+  Kicker,
+  Mark,
+  T,
+  Tile,
+  box,
+  row,
+  wrap,
+} from "./ui/Design";
+import { Composer, Overview, languages } from "./ui/Overview";
+import { RecordingDock } from "./ui/VoiceStage";
+import {
+  Empty,
+  FileManager,
+  Panel,
+  Tag,
+  TransactionDetail,
+  TransactionRow,
+  Transactions,
+  categories,
+  day,
+  purposes,
+} from "./ui/Records";
+import {
+  Answer,
+  ExportPreview,
+  History,
+  NoteEditor,
+  Notes,
+  answerText,
+  masked,
+} from "./ui/Answers";
+import { GooglePhotoRefresh, Settings, Support } from "./ui/Support";
+import { CaseTour, TourScreen, focusTourHeading, tourSteps } from "./ui/CaseTour";
+import { Welcome, WorkspacePicker } from "./ui/Welcome";
+import { PageMotion, OpeningApp } from "./ui/Motion";
+import { DocumentPreview } from "./ui/DocumentPreview";
+
+const primary = [
+  ["Overview", "grid"],
+  ["Documents", "folder"],
+  ["Transactions", "arrows"],
+  ["Saved answers", "chat"],
+  ["Visit notes", "note"],
+];
+const secondary = [
+  ["Take a Moment", "leaf"],
+  ["Case settings", "settings"],
+];
+const routes = [...primary, ...secondary, ["Ask Tavomi", "waves"]];
+const meta = {
+  Overview: [
+    "Case overview",
+    "Your documents, transactions and financial questions in one place.",
+  ],
+  Documents: [
+    "Documents",
+    "Add records and inspect the sources behind your findings.",
+  ],
+  Transactions: [
+    "Transactions",
+    "Explore payments, select entries and trace the amounts back to a source.",
+  ],
+  "Saved answers": [
+    "Saved answers",
+    "Reopen a financial question and the records behind its answer.",
+  ],
+  "Visit notes": [
+    "Visit notes",
+    "Prepare for a conversation with a bank, insurer or jeweller.",
+  ],
+  "Ask Tavomi": [
+    "Ask Tavomi",
+    "Review findings, check the evidence or ask a follow-up question.",
+  ],
+  "Case settings": [
+    "Case settings",
+    "Manage your case details, conversation language and optional record matching.",
+  ],
+  "Take a Moment": [
+    "Take a Moment",
+    "A private space to pause and reach support.",
+  ],
+};
+const renderContext = createContext(null);
+function WorkspaceRoute({ route }) {
+  return useContext(renderContext)(route.name);
+}
+function WorkspaceNavigation({ children }) {
+  const { state, navigation, descriptors, NavigationContent } =
+    useNavigationBuilder(TabRouter, {
+      children,
+      initialRouteName: "Overview",
+      backBehavior: "history",
+    });
+  const current = state.routes[state.index];
+  return (
+    <NavigationContent>
+      <WorkspaceGate screen={current.name} navigation={navigation}>
+        {(originKey) => state.routes.filter(route => route.key === current.key || route.key === originKey).map(route => {
+          const hidden = route.key !== current.key;
+          return (
+            <View key={route.key} style={hidden && { display: "none" }}
+              aria-hidden={hidden} importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}>
+              {descriptors[route.key].render()}
+            </View>
+          );
+        })}
+      </WorkspaceGate>
+    </NavigationContent>
+  );
+}
+const Nav = createNavigatorFactory(WorkspaceNavigation)();
+export default function App() {
+  return (
+    <Nav.Navigator>
+      {routes.map(([name]) => (
+        <Nav.Screen key={name} name={name} component={WorkspaceRoute} />
+      ))}
+    </Nav.Navigator>
+  );
+}
+
+function Brand() {
+  return (
+    <View style={{ ...row, gap: 10 }}>
+      <Mark size={35} />
+      <T size={26} weight="600" style={{ letterSpacing: -1.35 }}>
+        Tavomi
+      </T>
+    </View>
+  );
+}
+function AccountAvatar({ name, picture, onPress }) {
+  const [failed, setFailed] = useState(false);
+  const initials = (name?.trim() || "Family").split(/\s+/u).slice(0, 2)
+    .map(word => Array.from(word)[0]).join("").toUpperCase();
+  return (
+    <Hit label="Open case settings" onPress={onPress}
+      style={{ width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 22 }}>
+      <View style={{ alignItems: "center", justifyContent: "center", width: 33, height: 33,
+        borderRadius: 17, overflow: "hidden", backgroundColor: C.ink }}>
+        <T size={11} weight="700" color={C.white}>{initials}</T>
+        {picture && !failed ? (
+          <Image testID="account-photo" accessible={false} aria-hidden
+            source={{ uri: picture }} resizeMode="cover" onError={() => setFailed(true)}
+            style={{ position: "absolute", width: 33, height: 33, borderRadius: 17 }} />
+        ) : null}
+      </View>
+    </Hit>
+  );
+}
+
+function NavItem({ name, icon, selected, go }) {
+  return (
+    <Hit
+      selected={selected}
+      label={name}
+      onPress={() => go(name)}
+      style={{
+        ...row,
+        gap: 11,
+        backgroundColor: selected ? C.lavender : "transparent",
+        borderRadius: 8,
+        minHeight: 40,
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+      }}
+    >
+      <Icon name={icon} size={18} color={selected ? C.accent : C.muted} />
+      <T
+        size={13}
+        color={selected ? C.accent : C.text}
+        weight={selected ? "700" : "500"}
+      >
+        {name}
+      </T>
+    </Hit>
+  );
+}
+function WorkspaceExit({ isDemo, onPress, disabled }) {
+  const label = isDemo ? "Leave demo" : "Log out";
+  return (
+    <Hit label={label} onPress={onPress} disabled={disabled}
+      style={{ ...row, minHeight: 44, gap: 11, borderRadius: 8, paddingHorizontal: 12 }}>
+      <Icon name="exit" size={18} color={C.muted} />
+      <T size={13} weight="600" color={C.text}>{label}</T>
+    </Hit>
+  );
+}
+function Sidebar({ screen, go, tour, isDemo, more }) {
+  return (
+    <View
+      style={{
+        width: 212,
+        borderRightWidth: 1,
+        borderRightColor: C.line,
+        backgroundColor: C.white,
+        padding: 15,
+        paddingTop: 23,
+      }}
+    >
+      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+        <View style={{ paddingLeft: 11, marginBottom: 30 }}>
+          <Brand />
+        </View>
+        <View style={{ paddingHorizontal: 11, marginBottom: 11 }}>
+          <Kicker>WORKSPACE</Kicker>
+        </View>
+        <View style={{ gap: 3 }}>
+          {primary.map(([n, i]) => (
+            <NavItem
+              key={n}
+              name={n}
+              icon={i}
+              selected={
+                screen === n || (screen === "Ask Tavomi" && n === "Saved answers")
+              }
+              go={go}
+            />
+          ))}
+        </View>
+        <View
+          style={{
+            marginHorizontal: 10,
+            height: 1,
+            backgroundColor: C.line,
+            marginVertical: 18,
+          }}
+        />
+        <View style={{ paddingLeft: 11, marginBottom: 8 }}>
+          <Kicker>SUPPORT</Kicker>
+        </View>
+        <NavItem
+          name="Take a Moment"
+          icon="leaf"
+          selected={screen === "Take a Moment"}
+          go={go}
+        />
+        <NavItem name="Case tour" icon="help" go={tour} />
+      </ScrollView>
+      <View
+        style={{
+          borderTopWidth: 1,
+          borderTopColor: C.line,
+          paddingTop: 12,
+          marginTop: 16,
+        }}
+      >
+        <NavItem
+          name="Case settings"
+          icon="settings"
+          selected={screen === "Case settings"}
+          go={go}
+        />
+        <NavItem name="More" icon="menu" go={more} />
+      </View>
+      <View style={{ ...row, gap: 8, paddingHorizontal: 9, paddingTop: 12 }}>
+        <Icon name="shield" size={15} />
+        <T size={11} color={C.muted}>
+          {isDemo ? "Fictional case workspace" : "Private case workspace"}
+        </T>
+      </View>
+    </View>
+  );
+}
+function PhoneNavigation({ screen, go, more, bottom, onLayout }) {
+  return (
+    <View onLayout={onLayout}
+      style={{
+        ...row,
+        backgroundColor: C.white,
+        borderTopColor: C.line,
+        borderTopWidth: 1,
+        paddingBottom: bottom,
+        minHeight: 56,
+        justifyContent: "space-around",
+      }}
+    >
+      {[...primary.slice(0, 3), ["More", "menu"]].map(([n, i]) => (
+        <Hit
+          key={n}
+          label={n}
+          selected={screen === n}
+          onPress={n === "More" ? more : () => go(n)}
+          style={{
+            paddingHorizontal: 6,
+            paddingVertical: 6,
+            alignItems: "center",
+            gap: 3,
+            flex: 1,
+          }}
+        >
+          <Icon name={i} size={18} color={screen === n ? C.accent : C.muted} />
+          <T
+            size={10}
+            color={screen === n ? C.accent : C.muted}
+            weight={screen === n ? "700" : "500"}
+          >
+            {n}
+          </T>
+        </Hit>
+      ))}
+    </View>
+  );
+}
+function Overlay({ title, onClose, children, wide, reader = false, recordingDock, webHeaderHeight }) {
+  const webRecord = Platform.OS === "web" && webHeaderHeight != null;
+  const insetRecord = reader || webRecord;
+  const ModalRoot = insetRecord ? SafeAreaProvider : View;
+  const ContentArea = insetRecord ? SafeAreaView : View;
+  const outerGutter = wide ? 26 : reader ? 10 : 15;
+  const gutter = reader && !wide ? 16 : 20;
+  const headingRef = useRef(null);
+  const previousReader = useRef(reader);
+  useEffect(() => {
+    if (webRecord && previousReader.current !== reader) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    previousReader.current = reader;
+  }, [reader, webRecord]);
+  return (
+    <Modal transparent animationType="none" onRequestClose={onClose} visible>
+      <ModalRoot style={{ flex: 1, backgroundColor: "rgba(10, 27, 56, 0.4)" }}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={{ flex: 1 }}
+        >
+          <ContentArea style={{
+            flex: 1,
+            justifyContent: "center",
+            alignItems: "center",
+            padding: outerGutter,
+            paddingTop: outerGutter + (webRecord ? webHeaderHeight : 0),
+          }}>
+            <View
+              testID={reader ? "document-preview-sheet" : undefined}
+              accessibilityViewIsModal
+              style={[
+                box,
+                {
+                  width: "100%",
+                  maxWidth: reader ? 980 : 550,
+                  maxHeight: insetRecord ? "100%" : "90%",
+                  overflow: "hidden",
+                  borderRadius: 16,
+                },
+              ]}
+            >
+              <View
+                testID={reader ? "document-preview-header" : undefined}
+                style={{
+                  ...row,
+                  justifyContent: "space-between",
+                  flexShrink: 0,
+                  gap: 12,
+                  paddingHorizontal: insetRecord ? gutter : 19,
+                  paddingVertical: insetRecord ? 8 : 13,
+                  borderBottomColor: C.line,
+                  borderBottomWidth: 1,
+                }}
+              >
+                <T
+                  ref={webRecord ? headingRef : undefined}
+                  tabIndex={webRecord ? -1 : undefined}
+                  accessibilityRole="header"
+                  numberOfLines={reader ? 2 : undefined}
+                  size={19}
+                  weight="600"
+                  style={{ flex: 1 }}
+                >
+                  {title}
+                </T>
+                <Hit label="Close dialog" onPress={onClose} style={insetRecord
+                  ? { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center",
+                      ...(webRecord && { borderRadius: 22, backgroundColor: C.pale }) }
+                  : { padding: 8 }}>
+                  <Icon name="x" size={18} />
+                </Hit>
+              </View>
+              <ScrollView
+                testID={reader ? "document-preview-body" : undefined}
+                contentInsetAdjustmentBehavior={reader ? "never" : undefined}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={{ padding: gutter }}
+              >
+                {children}
+              </ScrollView>
+            </View>
+          </ContentArea>
+          {recordingDock}
+        </KeyboardAvoidingView>
+      </ModalRoot>
+    </Modal>
+  );
+}
+
+function PickerWithMenu({ isDemo, busy, onSignOut, ...pickerProps }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  return (
+    <>
+      <WorkspacePicker {...pickerProps} isDemo={isDemo} busy={busy} onMore={() => setMoreOpen(true)} />
+      {moreOpen && (
+        <Overlay title="More" onClose={() => setMoreOpen(false)}>
+          <WorkspaceExit isDemo={isDemo} disabled={busy} onPress={onSignOut} />
+        </Overlay>
+      )}
+    </>
+  );
+}
+function WorkspaceGate({ screen, navigation, children }) {
+  const api = useTavomi();
+  const inset = useSafeAreaInsets();
+  // The hook publishes failures to the active screen. Event handlers should settle on cancellation.
+  const handle = task => (...args) => task(...args).catch(() => null);
+  if (!api.ready) return <OpeningApp />;
+  if (api.stage === "workspace" && api.state) {
+    return <Workspace key={api.state.userId + ":" + api.state.caseId}
+      api={api} screen={screen} navigation={navigation}>{children}</Workspace>;
+  }
+  const enter = task => handle(async value => {
+    await task(value);
+    navigation.navigate("Overview");
+  });
+  return (
+    <PageMotion scene={api.stage} style={{
+      flex: 1, backgroundColor: C.white, paddingTop: inset.top, paddingBottom: inset.bottom,
+      paddingLeft: inset.left, paddingRight: inset.right,
+    }}>
+      <StatusBar barStyle="dark-content" backgroundColor={C.white} />
+      {api.stage === "picker" ? (
+        <PickerWithMenu cases={api.cases} isDemo={Boolean(api.state?.isDemo)}
+          sampleCaseId={api.cases.find(c => c.isSampleCase)?.id}
+          busy={api.busy} loading={api.busy && !api.cases.length}
+          error={api.error} onSelect={enter(api.openCase)} onCreate={enter(api.createCase)}
+          onRetry={handle(api.showPicker)} onSignOut={handle(api.signOut)} />
+      ) : (
+        <Welcome googleEnabled={api.features.google} googleClientId={api.features.googleClientId}
+          busy={api.busy} error={api.error}
+          onGoogle={handle(api.signIn)} onDemo={handle(api.startDemo)} onRetry={handle(api.refresh)} />
+      )}
+    </PageMotion>
+  );
+}
+
+function Workspace({ api, screen, navigation, children }) {
+  const {
+    state,
+    error,
+    busy,
+    act,
+    upload,
+    signIn,
+    voice,
+    copyText,
+    speak,
+    stopSpeech,
+    exportText,
+    language,
+    setLanguage,
+    saveDraft,
+    draft,
+    features,
+    playRecording,
+    stopRecordingPlayback,
+  } = api;
+  const { width, fontScale } = useWindowDimensions(),
+    inset = useSafeAreaInsets();
+  const side = width >= 840,
+    wide = width >= 750,
+    medium = width < 1210;
+  const tightHeader = width / Math.max(1, fontScale) < 375;
+  const headerMinHeight = side ? 61 : 55;
+  const [webHeaderHeight, setWebHeaderHeight] = useState(null);
+  const [navigationHeight, setNavigationHeight] = useState(0);
+  const [photoRevision, setPhotoRevision] = useState(0);
+  const [modal, setModal] = useState(null),
+    [tourIndex, setTourIndex] = useState(null),
+    [answerId, setAnswerId] = useState(null),
+    [selected, setSelected] = useState([]),
+    [notice, setNotice] = useState(""),
+    [reading, setReading] = useState(null),
+    [urgent, setUrgent] = useState(false);
+  const scroll = useRef(null),
+    tourOrigin = useRef(null),
+    pageHeading = useRef(null),
+    focusAfterTour = useRef(false),
+    beforePause = useRef("Overview"),
+    draftRef = useRef(draft || ""),
+    voiceSession = useRef(0),
+    focusRecordingControls = useRef(false),
+    spokenDraft = useRef(""),
+    pendingAsk = useRef(null),
+    withRequest = useRef(false),
+    firstCase = useRef(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  draftRef.current = draft || "";
+  const close = () => setModal(null);
+  useEffect(() => {
+    scroll.current?.scrollTo({ y: 0, animated: false });
+    if (tourIndex === null && focusAfterTour.current) {
+      focusAfterTour.current = false;
+      const frame = requestAnimationFrame(() => focusTourHeading(pageHeading.current));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [screen, answerId, tourIndex]);
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(""), 6500);
+    return () => clearTimeout(id);
+  }, [notice]);
+  useEffect(() => {
+    if (!state?.caseId) return;
+    if (firstCase.current !== state.caseId) {
+      tourOrigin.current = null;
+      setTourIndex(null);
+      spokenDraft.current = "";
+      setAnswerId(null);
+      setSelected([]);
+      firstCase.current = state.caseId;
+    }
+  }, [state?.caseId]);
+  function silence() {
+    stopSpeech?.();
+    stopRecordingPlayback?.();
+    setReading(null);
+  }
+  function move(n, tourNavigation = false) {
+    setModal(null);
+    const returningToOrigin = !tourNavigation && tourOrigin.current?.routes[tourOrigin.current.index].name === n;
+    if (!tourNavigation && tourOrigin.current) {
+      navigation.reset(tourOrigin.current);
+      tourOrigin.current = null;
+      setTourIndex(null);
+    }
+    if (n !== screen) {
+      voiceSession.current++;
+      voice?.stop?.({ discard: true });
+      silence();
+    }
+    if (n === "Take a Moment" && screen !== n && !returningToOrigin) beforePause.current = screen;
+    navigation.navigate(n);
+  }
+  function tourStep(index) {
+    Keyboard.dismiss();
+    setTourIndex(index);
+    move(tourSteps[index].screen, true);
+  }
+  function startTour() {
+    if (!tourOrigin.current) tourOrigin.current = navigation.getState();
+    if (screen === tourSteps[0].screen) {
+      voiceSession.current++;
+      void run(() => voice.stop({ discard: true }));
+    }
+    silence();
+    tourStep(0);
+  }
+  function endTour(finished) {
+    const origin = tourOrigin.current;
+    if (!origin) return;
+    const destination = finished ? "Overview" : origin.routes[origin.index].name;
+    focusAfterTour.current = true;
+    Keyboard.dismiss();
+    move(destination);
+  }
+  function tourBack() {
+    if (tourIndex > 0) tourStep(tourIndex - 1);
+    else endTour(false);
+  }
+  useEffect(() => {
+    if (tourIndex === null || modal) return;
+    if (Platform.OS === "web") {
+      const dismiss = (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        endTour(false);
+      };
+      window.addEventListener("keydown", dismiss);
+      return () => window.removeEventListener("keydown", dismiss);
+    }
+    if (Platform.OS === "android") {
+      const handler = BackHandler.addEventListener("hardwareBackPress", () => {
+        tourBack();
+        return true;
+      });
+      return () => handler.remove();
+    }
+  }, [tourIndex, modal, screen]);
+  function pause(emergency = false) {
+    setUrgent(emergency);
+    move("Take a Moment");
+  }
+  function go(n) {
+    if (n === "Take a Moment") pause(false);
+    else move(n);
+  }
+  const run = async (fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      setNotice(e?.message || "This action could not be completed.");
+      return null;
+    }
+  };
+  async function doAct(type, payload) {
+    return run(() => act(type, payload));
+  }
+  function rowDetail(t) {
+    setModal({ type: "row", id: t.id });
+  }
+  function fileDetail(d, locator) {
+    if (d) setModal({ type: "file", id: d.id, locator });
+  }
+  function findFile(id, locator) {
+    const doc = state.documents?.find((d) => d.id === id);
+    fileDetail(doc, locator);
+  }
+  function addDocument(folderId = null) {
+    if (state.isDemo) setModal({ type: "demoUpload", folderId });
+    else return run(() => upload(false, folderId));
+  }
+  async function applyProposal(proposal) {
+    if (
+      proposal?.type !== "categorize" ||
+      !categories.includes(proposal.category) ||
+      !Array.isArray(proposal.ids) ||
+      !proposal.ids.length
+    )
+      return false;
+    const result = await doAct("categorize", {
+      ids: proposal.ids,
+      category: proposal.category,
+    });
+    if (result) setNotice("Family category saved.");
+    return Boolean(result);
+  }
+  async function onAsk(raw) {
+    const question = String(raw || "").trim();
+    if (!question || busyRef.current || withRequest.current) return;
+    if (isUrgent(question)) {
+      if (draftRef.current.trim() === question) saveDraft("");
+      pause(true);
+      return;
+    }
+    if (wantsSupport(question)) {
+      if (draftRef.current.trim() === question) saveDraft("");
+      setModal({type:"supportChoice"});
+      return;
+    }
+    if (
+      /take a moment|pause (the )?case|need a break|ஒரு இடைவேளை|சிறிது இடைவெளி|சற்று ஓய்வு|थोड़ा रुक|विराम|ब्रेक चाहिए/i.test(
+        question,
+      )
+    ) {
+      if (draftRef.current.trim() === question) saveDraft("");
+      pause(false);
+      return;
+    }
+    if (asksToAddDocument(question)) {
+      if (draftRef.current.trim() === question) saveDraft("");
+      spokenDraft.current = "";
+      Keyboard.dismiss();
+      await addDocument();
+      return;
+    }
+    const currentAnswer =
+      (screen === "Ask Tavomi" &&
+        state.answers?.find((a) => a.id === answerId)) ||
+      state.answers?.[state.answers.length - 1];
+    const receipts = receiptCommand(question, state);
+    if (receipts) {
+      if (draftRef.current.trim() === question) saveDraft("");
+      if (receipts.length === 1) fileDetail(receipts[0].doc,receipts[0].locator);
+      else setModal({type:"receiptChoices",receipts});
+      return;
+    }
+    const confirmsCategory =
+      /^(?:please )?(?:(?:apply|confirm) (?:the |this |that )?(?:family )?category(?: please)?|(?:இந்த |அந்த )?வகையை(?:ப்|க்)?\s*(?:பயன்படுத்து(?:ங்கள்)?|உறுதி(?:ப்படுத்து(?:ங்கள்)?|\s*செய்(?:யுங்கள்)?))|(?:इस |यह )?(?:श्रेणी|कैटेगरी)(?: को| की)? (?:लागू कर(?:ें|ो)?|पुष्टि कर(?:ें|ो)?|तय कर(?:ें|ो)?))[.!। ]*$/iu.test(
+        question,
+      );
+    if (
+      confirmsCategory &&
+      currentAnswer?.proposedAction?.type === "categorize"
+    ) {
+      if (await applyProposal(currentAnswer.proposedAction)) saveDraft("");
+      return;
+    }
+    const args = JSON.stringify([question, language, selected]);
+    if (pendingAsk.current?.args !== args)
+      pendingAsk.current = {
+        args,
+        id:
+          "q-" +
+          Date.now().toString(36) +
+          "-" +
+          Math.random().toString(36).slice(2),
+      };
+    withRequest.current = true;
+    try {
+      const next = await doAct("ask", {
+        question,
+        language,
+        selectedIds: selected,
+        requestId: pendingAsk.current.id,
+      });
+      if (next?.answers?.length) {
+        pendingAsk.current = null;
+        setAnswerId(next.answers[next.answers.length - 1].id);
+        if (draftRef.current.trim() === question) saveDraft("");
+        move("Ask Tavomi");
+        if (spokenDraft.current && question === spokenDraft.current) {
+          spokenDraft.current = "";
+          void onRead(next.answers[next.answers.length - 1]);
+        }
+      }
+    } finally {
+      withRequest.current = false;
+    }
+  }
+  function recordingDock(aboveNav) {
+    if (!voice.active) return null;
+    const bottom = aboveNav ? (navigationHeight || 56 + inset.bottom) + 8 : Math.max(16, inset.bottom + 8);
+    return (
+      <RecordingDock microphoneLevel={voice.microphoneLevel} bottom={bottom} focusControls={focusRecordingControls.current}
+        onCancel={() => { voiceSession.current++; void run(() => voice.stop({ discard: true })); }}
+        onFinish={() => { void run(() => voice.stop()); }} />
+    );
+  }
+  async function onVoice(fromKeyboard) {
+    if (voice.active) {
+      await run(() => voice.stop());
+      return;
+    }
+    if (voice.starting || voice.transcribing || busyRef.current) return;
+    focusRecordingControls.current = fromKeyboard;
+    silence();
+    const session = voiceSession.current;
+    await run(() =>
+      voice.start((text) => {
+        if (session === voiceSession.current && text?.trim()) {
+          const next = [draftRef.current.trim(), text.trim()].filter(Boolean).join(" ");
+          spokenDraft.current = next;
+          draftRef.current = next;
+          saveDraft(next);
+        }
+      }),
+    );
+  }
+  async function onRead(a) {
+    if (!a) return;
+    silence();
+    setReading(a.id);
+    try {
+      await speak(
+        masked(a.summary || answerText(a)),
+        a.language || language,
+        (err) => {
+          setReading(null);
+          if (err) setNotice(err.message || "Speech stopped.");
+        },
+      );
+    } catch (e) {
+      setReading(null);
+      setNotice(e.message || "Speech is unavailable.");
+    }
+  }
+  function composer(compact) {
+    return (
+      <Composer
+        hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
+        voiceProvider={features.voiceProvider}
+        question={draft || ""}
+        setQuestion={saveDraft}
+        onAsk={onAsk}
+        onVoice={onVoice}
+        onPrepareExternalVoice={silence}
+        voice={voice || {}}
+        busy={busy}
+        language={language}
+        chooseLanguage={() => setModal({ type: "language" })}
+        wide={wide}
+        medium={medium}
+        compact={compact}
+      />
+    );
+  }
+  function answerPage() {
+    const a =
+      state.answers?.find((x) => x.id === answerId) ||
+      state.answers?.[state.answers.length - 1];
+    return (
+      <View style={{ gap: 15 }}>
+        {a && (
+          <Answer
+            key={a.id}
+            answer={a}
+            state={state}
+            onRow={rowDetail}
+            act={doAct}
+            applyProposal={applyProposal}
+            busy={busy}
+            onFile={findFile}
+            notify={(value) =>
+              run(async () => {
+                await copyText(value);
+                setNotice("Answer copied.");
+              })
+            }
+            onDelete={(x) => setModal({ type: "deleteAnswer", id: x.id })}
+            onRead={onRead}
+            stopSpeech={silence}
+            reading={reading === a.id}
+            onNote={(x) =>
+              setModal({
+                type: "editNote",
+                note: {
+                  title: ("Visit note · " + x.question).slice(0, 160),
+                  text: answerText(x, state),
+                  status: "open",
+                },
+              })
+            }
+          />
+        )}{" "}
+        {composer(true)}
+      </View>
+    );
+  }
+  function screenBody(n) {
+    if (n === "Documents") {
+      const archive = api.cases.find(item => item.isFamilyArchive);
+      return (
+        <FileManager
+          state={state}
+          openArchive={archive && archive.id !== state.caseId ? () => run(() => api.openCase(archive.id)) : null}
+          onOpen={fileDetail}
+          upload={addDocument}
+          createFolder={name => doAct("createFolder", {name})}
+          moveDocuments={(ids, folderId) => doAct("moveDocuments", {ids, folderId})}
+          demoReceipt={async () => {
+            const next = await doAct("demoReceipt", {});
+            if (next)
+              setNotice(
+                "July repair receipt added. Matching findings have been updated.",
+              );
+          }}
+          busy={busy}
+        />
+      );
+    }
+    if (n === "Transactions")
+      return (
+        <Transactions
+          state={state}
+          onOpen={rowDetail}
+          selected={selected}
+          setSelected={setSelected}
+          busy={busy}
+          askSelected={() =>
+            onAsk("Show the total for the selected transactions")
+          }
+          recategorize={() => setModal({ type: "category" })}
+        />
+      );
+    if (n === "Saved answers")
+      return (
+        <History
+          state={state}
+          openAnswer={(id) => {
+            setAnswerId(id);
+            go("Ask Tavomi");
+          }}
+        />
+      );
+    if (n === "Ask Tavomi") return answerPage();
+    if (n === "Visit notes")
+      return (
+        <Notes
+          state={state}
+          edit={(note) => setModal({ type: "editNote", note })}
+          preview={(note) => setModal({ type: "export", note })}
+          remove={(n) => setModal({ type: "deleteNote", id: n.id })}
+        />
+      );
+    if (n === "Take a Moment")
+      return (
+        <Support
+          urgent={urgent}
+          features={{
+            ...features,
+            support: { contacts: supportContacts, ...features?.support },
+          }}
+          language={language}
+          setLanguage={setLanguage}
+          back={() => go(beforePause.current)}
+          playRecording={playRecording}
+          stopRecordingPlayback={stopRecordingPlayback}
+          onError={setNotice}
+        />
+      );
+    if (n === "Case settings")
+      return (
+        <Settings
+          state={state}
+          act={doAct}
+          signIn={() => run(signIn)}
+          refreshPhoto={() => setModal({ type: "googlePhoto" })}
+          features={features}
+          language={language}
+          chooseLanguage={() => setModal({ type: "language" })}
+          tour={startTour}
+          busy={busy}
+          notice={setNotice}
+        />
+      );
+    return (
+      <Overview
+        state={state}
+        onUpload={() => addDocument()}
+        go={go}
+        onFile={fileDetail}
+        onRow={rowDetail}
+        wide={wide}
+        medium={medium}
+        composer={composer(false)}
+      />
+    );
+  }
+  function modalBody() {
+    if (!modal) return null;
+    const t = state.transactions?.find((x) => x.id === modal.id),
+      d = state.documents?.find((x) => x.id === modal.id);
+    let title, body;
+    if (modal.type === "googlePhoto" && !state.isDemo) {
+      title = "Refresh Google photo";
+      body = <GooglePhotoRefresh clientId={features.googleClientId} busy={busy} refreshPhoto={api.refreshGooglePhoto}
+        onDone={picture => {
+          if (picture) setPhotoRevision(revision => revision + 1);
+          close();
+          setNotice(picture ? "Google profile photo updated." : "Google didn’t provide a profile photo for this account.");
+        }} />;
+    }
+    if (modal.type === "row" && t) {
+      title = t.name;
+      body = <TransactionDetail t={t} state={state} onFile={findFile} />;
+    }
+    if (modal.type === "file" && d) {
+      const records = (state.transactions || []).filter(
+        (x) =>
+          x.documentId === d.id ||
+          x.evidence?.some((e) => e.documentId === d.id),
+      );
+      title = d.name;
+      body = (
+        <View style={{ gap: 13 }}>
+          <DocumentPreview key={state.caseId + ":" + d.id} document={d} locator={modal.locator}
+            loadPreview={api.loadPreview} />
+          <View style={wrap}>
+            <Tag label={String(d.status || "Added")} tone={d.status === "review" ? "warning" : "accent"} />
+            {d.panMatch && (
+              <Tag
+                label={
+                  "PAN matches this record" +
+                  (d.panOwner ? " · " + d.panOwner : "")
+                }
+              />
+            )}
+          </View>
+          {d.detail && <T color={C.muted}>{d.detail}</T>}
+          {modal.locator && (
+            <T weight="600">Source location · {modal.locator}</T>
+          )}
+          {!!records.length && (
+            <>
+              <T weight="600">Referenced transactions</T>
+              {records.map((tx) => (
+                <TransactionRow key={tx.id} item={tx} onOpen={rowDetail} />
+              ))}
+            </>
+          )}
+        </View>
+      );
+    }
+    if (modal.type === "language") {
+      title = "Conversation language";
+      body = (
+        <View style={{ gap: 9 }}>
+          <T color={C.muted}>
+            Choose the language for your questions and spoken answers.
+          </T>
+          {Object.entries(languages).map(([k, l]) => (
+            <Button
+              key={k}
+              label={l + " · " + { en: "English", ta: "Tamil", hi: "Hindi" }[k]}
+              selected={language === k}
+              onPress={() => {
+                setLanguage(k);
+                close();
+              }}
+            />
+          ))}
+        </View>
+      );
+    }
+    if (modal.type === "receiptChoices") {
+      const matches = modal.receipts;
+      title = matches.length ? "Which receipt?" : "No matching receipt";
+      body = <View style={{gap:10}}>
+        <T>{matches.length ? "Choose the source to open." : "The records in this case have no linked receipt for that request."}</T>
+        {matches.map(({doc,locator}) => <Button key={doc.id} label={doc.name} onPress={() => fileDetail(doc,locator)} />)}
+        {!matches.length && <Button label="View documents" onPress={() => go("Documents")} />}
+      </View>;
+    }
+    if (modal.type === "supportChoice") {
+      title = "Go at your pace";
+      body = <View style={{gap: 16}}>
+        <T>These records can be a lot to go through. You can take a private pause, or come back to just one payment.</T>
+        <View style={wrap}><Button label="Continue my case" onPress={close}/><Button kind="primary" icon="leaf" label="Take a Moment" onPress={() => pause(false)}/></View>
+      </View>;
+    }
+    if (modal.type === "demoUpload") {
+      title = "Add a fictional record";
+      body = <View style={{gap: 16}}>
+        <T>This demo workspace is for sample documents. Use your signed-in family case for personal statements and receipts.</T>
+        <View style={wrap}>
+          <Button label="Cancel" onPress={close} />
+          <Button kind="primary" icon="upload" label="Choose a fictional file" onPress={() => {const folderId=modal.folderId; close(); run(() => upload(true, folderId));}} />
+        </View>
+      </View>;
+    }
+    if (modal.type === "more") {
+      title = "More";
+      body = (
+        <View>
+          <NavItem name="Switch workspace" icon="folder" go={() => run(api.showPicker)} />
+          {!side && [...primary, ...secondary].map(([n, i]) => (
+            <NavItem
+              key={n}
+              name={n}
+              icon={i}
+              selected={screen === n}
+              go={go}
+            />
+          ))}
+          {!side && <NavItem name="Case tour" icon="help" go={startTour} />}
+          <View style={{ borderTopColor: C.line, borderTopWidth: 1, marginTop: 8, paddingTop: 8 }}>
+            <WorkspaceExit isDemo={state.isDemo} onPress={() => run(api.signOut)} disabled={busy} />
+          </View>
+        </View>
+      );
+    }
+    if (modal.type === "category") {
+      title = "Change selected category";
+      body = (
+        <View style={{ gap: 12 }}>
+          <T color={C.muted}>
+            Apply a family category to {selected.length} selected entries. The
+            original evidence remains available.
+          </T>
+          <View style={wrap}>
+            {categories.map((k) => (
+              <Button
+                key={k}
+                label={purposes[k]}
+                disabled={busy}
+                onPress={async () => {
+                  if (
+                    await doAct("categorize", { ids: selected, category: k })
+                  ) {
+                    close();
+                    setSelected([]);
+                    setNotice("Family category saved.");
+                  }
+                }}
+              />
+            ))}
+          </View>
+        </View>
+      );
+    }
+    if (modal.type === "editNote") {
+      title = modal.note?.id ? "Edit visit note" : "Prepare a visit note";
+      body = (
+        <NoteEditor
+          note={modal.note}
+          onSave={async (note) => {
+            if (await doAct("saveNote", note)) {
+              close();
+              go("Visit notes");
+              setNotice("Visit note saved.");
+            }
+          }}
+        />
+      );
+    }
+    if (modal.type === "export") {
+      title = "Preview and export";
+      body = (
+        <ExportPreview
+          note={modal.note}
+          state={state}
+          exportText={(...args) =>
+            run(async () => {
+              await exportText(...args);
+              return true;
+            })
+          }
+          onDone={() => {
+            close();
+            setNotice("Visit note prepared for download.");
+          }}
+        />
+      );
+    }
+    if (modal.type === "deleteAnswer" || modal.type === "deleteNote") {
+      const isAnswer = modal.type === "deleteAnswer";
+      title = "Delete this " + (isAnswer ? "answer" : "note") + "?";
+      body = (
+        <View style={{ gap: 14 }}>
+          <T color={C.muted}>
+            This removes the saved{" "}
+            {isAnswer ? "question and its answer" : "visit note"} from this
+            workspace.
+          </T>
+          <View style={wrap}>
+            <Button label="Keep it" onPress={close} />
+            <Button
+              kind="primary"
+              label={"Delete " + (isAnswer ? "answer" : "note")}
+              onPress={async () => {
+                if (
+                  await doAct(
+                    modal.type,
+                    isAnswer ? { answerId: modal.id } : { id: modal.id },
+                  )
+                ) {
+                  close();
+                  go(isAnswer ? "Saved answers" : "Visit notes");
+                }
+              }}
+            />
+          </View>
+        </View>
+      );
+    }
+    return title ? (
+      <Overlay title={title} onClose={close} wide={wide} reader={modal.type === "file"} recordingDock={recordingDock(false)}
+        webHeaderHeight={Platform.OS === "web" && (modal.type === "file" || modal.type === "row")
+          ? webHeaderHeight ?? headerMinHeight : undefined}>
+        {body}
+      </Overlay>
+    ) : null;
+  }
+  const [heading, description] = meta[screen] || meta.Overview;
+  const picture = state.isDemo ? null : state.userPicture;
+  return (
+    <KeyboardAvoidingView
+      style={{
+        flex: 1,
+        backgroundColor: C.white,
+        paddingTop: inset.top,
+        paddingLeft: inset.left,
+        paddingRight: inset.right,
+      }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      <StatusBar barStyle="dark-content" backgroundColor={C.white} />
+      <View style={{ flex: 1, flexDirection: "row" }}>
+        {side && (
+          <Sidebar
+            screen={screen}
+            go={go}
+            tour={startTour}
+            isDemo={state.isDemo}
+            more={() => setModal({ type: "more" })}
+          />
+        )}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View
+            onLayout={Platform.OS === "web" ? e => setWebHeaderHeight(e.nativeEvent.layout.height) : undefined}
+            style={{
+              ...row,
+              paddingHorizontal: side ? 30 : tightHeader ? 10 : 16,
+              minHeight: headerMinHeight,
+              justifyContent: "space-between",
+              gap: tightHeader ? 4 : 10,
+              borderBottomWidth: 1,
+              borderBottomColor: C.line,
+            }}
+          >
+            {side ? (
+              <View style={{ ...row, gap: 8, flex: 1, minWidth: 0 }}>
+                <Hit label="Switch workspace" onPress={() => run(api.showPicker)} disabled={busy}
+                  style={{ ...row, gap: 7, minHeight: 42, flexShrink: 1 }}>
+                  <Icon name="folder" size={16} color={C.accent} />
+                  <T size={13} weight="600" color={C.ink} numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {state.caseName || "Family workspace"}
+                  </T>
+                  <Icon name="down" size={12} color={C.muted} />
+                </Hit>
+                <Icon name="right" size={11} color={C.faint} />
+                <T size={12} weight="600">
+                  {screen}
+                </T>
+              </View>
+            ) : (
+              <Hit label="Switch workspace" onPress={() => run(api.showPicker)} disabled={busy}
+                style={{ ...row, minHeight: 44, gap: 3, flexShrink: 1 }}>
+                {tightHeader ? <Mark size={32} /> : <Brand />}
+                <Icon name="down" size={12} color={C.muted} />
+              </Hit>
+            )}
+            <View style={{ ...row, gap: width < 440 ? 4 : 13 }}>
+              {screen === "Overview" && tourIndex === null && (
+                <Hit label="Start case tour" onPress={startTour}
+                  style={{ ...row, gap: 6, minHeight: 44, minWidth: 40, justifyContent: "center", paddingHorizontal: 3 }}>
+                  <Icon name="help" size={16} color={C.accent} />
+                  {!tightHeader && <T size={12} weight="600" color={C.accent}>{width < 600 ? "Tour" : "Take a tour"}</T>}
+                </Hit>
+              )}
+              {state.isDemo && (
+                <View
+                  style={{
+                    ...row,
+                    gap: 6,
+                    borderWidth: 1,
+                    borderColor: C.line,
+                    backgroundColor: C.lavender,
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 20,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor: C.accent,
+                    }}
+                  />
+                  <T size={10} weight="600" color={C.accent}>
+                    {tightHeader ? "Demo" : "Fictional demo"}
+                  </T>
+                </View>
+              )}
+              <AccountAvatar key={state.userId + ":" + (picture || "") + ":" + photoRevision}
+                name={state.userName} picture={picture} onPress={() => go("Case settings")} />
+            </View>
+          </View>
+          <ScrollView
+            ref={scroll}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              alignItems: "center",
+              paddingHorizontal: side ? (medium ? 23 : 37) : 15,
+              paddingTop: side ? 25 : 19,
+              paddingBottom: (side ? 32 : 18) + (voice.active ? 64 : 0),
+            }}
+          >
+            <View
+              style={{ width: "100%", maxWidth: 1240, gap: wide ? 19 : 15 }}
+            >
+              <View
+                style={{
+                  ...row,
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <View style={{ flex: 1, gap: 3 }}>
+                  <T
+                    ref={pageHeading}
+                    {...(Platform.OS === "web" ? { tabIndex: -1 } : {})}
+                    accessibilityRole="header"
+                    size={screen === "Overview" ? (wide ? 23 : 19) : (wide ? 31 : 27)}
+                    weight="600"
+                    style={{ letterSpacing: screen === "Overview" ? -0.5 : -1.2 }}
+                  >
+                    {heading}
+                  </T>
+                  <T size={wide ? 13 : 12} color={C.muted}>
+                    {screen === "Overview" && !side && state.caseName ? state.caseName : description}
+                  </T>
+                </View>
+                {(screen === "Transactions" || (screen === "Overview" && Boolean(state.documents?.length || state.transactions?.length))) && (
+                  <Button
+                    label={side ? "Add document" : "Add file"}
+                    icon="plus"
+                    kind={screen === "Overview" ? "light" : "primary"}
+                    small={!side}
+                    onPress={() => addDocument()}
+                  />
+                )}
+              </View>
+              {!!(error || notice) && (
+                <View
+                  accessibilityLiveRegion="polite"
+                  style={{
+                    ...row,
+                    gap: 8,
+                    borderRadius: 8,
+                    padding: 10,
+                    backgroundColor: error ? "#fff3dc" : C.pale,
+                  }}
+                >
+                  <Icon name="info" size={15} color={error ? "#865213" : C.accent} />
+                  <T style={{ flex: 1 }} size={12}>
+                    {String(notice || error?.message || error)}
+                  </T>
+                </View>
+              )}
+              {tourIndex !== null && tourSteps[tourIndex].screen === screen && (
+                <CaseTour
+                  index={tourIndex}
+                  wide={side}
+                  back={tourBack}
+                  skip={() => endTour(false)}
+                  next={() => tourIndex < tourSteps.length - 1 ? tourStep(tourIndex + 1) : endTour(true)}
+                />
+              )}
+              <TourScreen.Provider
+                key={state.userId + ":" + state.caseId}
+                value={tourIndex !== null ? tourSteps[tourIndex].screen : null}
+              >
+                <PageMotion scene={screen}>
+                  <renderContext.Provider value={screenBody}>
+                    {children(tourOrigin.current?.routes[tourOrigin.current.index].key)}
+                  </renderContext.Provider>
+                </PageMotion>
+              </TourScreen.Provider>
+            </View>
+          </ScrollView>
+          {!side && (
+            <PhoneNavigation
+              screen={screen}
+              go={go}
+              more={() => setModal({ type: "more" })}
+              bottom={inset.bottom}
+              onLayout={e => setNavigationHeight(e.nativeEvent.layout.height)}
+            />
+          )}
+        </View>
+      </View>
+      {!modal && recordingDock(!side)}
+      {modalBody()}
+    </KeyboardAvoidingView>
+  );
+}

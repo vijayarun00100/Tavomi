@@ -1,0 +1,654 @@
+import React, { useState } from "react";
+import { Linking, TextInput, View } from "react-native";
+import Svg, { Circle } from "react-native-svg";
+import { TourControl } from "./CaseTour";
+import {
+  Button,
+  C,
+  Hit,
+  Icon,
+  Kicker,
+  T,
+  Tile,
+  box,
+  row,
+  wrap,
+} from "./Design";
+import {
+  Empty,
+  Panel,
+  Tag,
+  TransactionRow,
+  chartColors,
+  currency,
+  day,
+  field,
+  purpose,
+  isSpending,
+  monthLabel,
+} from "./Records";
+
+export function masked(text = "") {
+  return String(text ?? "")
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/gi, "[PAN masked]")
+    .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "[email masked]")
+    .replace(/\b(?:\d[ -]?){10,18}\b/g, "[number masked]");
+}
+export function answerText(a, state = {}) {
+  const rows = new Map((state.transactions || []).map((t) => [t.id, t]));
+  const files = new Map((state.documents || []).map((d) => [d.id, d.name]));
+  const sections = (a.sections || []).map((s) => {
+    const citations = (s.transactionIds || []).flatMap((id) => {
+      const t = rows.get(id);
+      if (!t) return [];
+      const labels = (t.badges || [])
+        .map((b) => (typeof b === "string" ? b : b.label))
+        .filter(Boolean);
+      const sources = [
+        { documentId: t.documentId, locator: t.locator },
+        ...(t.evidence || []),
+      ].filter((e) => e.documentId);
+      const unique = new Set(
+        sources.map((e) =>
+          [files.get(e.documentId) || "Source record", e.locator]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+      return [
+        [
+          day(t.date, true),
+          t.name,
+          labels.join(", "),
+          Array.from(unique).join(" / "),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ];
+    });
+    return [s.title, s.text, ...citations].filter(Boolean).join("\n");
+  });
+  return masked(
+    [a.question, sections.length ? "" : a.summary, ...sections]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+}
+export function Donut({ parts, active, onPick }) {
+  const total = parts.reduce((n, p) => n + p.value, 0);
+  if (!total) return null;
+  const radius = 44,
+    perimeter = 2 * Math.PI * radius;
+  let used = 0;
+  return (
+    <View style={{ ...row, flexWrap: "wrap", gap: 20, paddingVertical: 7 }}>
+      <View
+        style={{
+          width: 112,
+          height: 112,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Svg
+          width={112}
+          height={112}
+          viewBox="0 0 112 112"
+          accessibilityLabel="Category share chart"
+        >
+          {parts.map((p, i) => {
+            const len = (perimeter * p.value) / total,
+              offset = used;
+            used += len;
+            return (
+              <Circle
+                key={p.key}
+                cx="56"
+                cy="56"
+                r={radius}
+                fill="none"
+                stroke={chartColors[i % chartColors.length]}
+                strokeWidth={active === p.key ? 16 : 12}
+                strokeDasharray={[
+                  Math.max(0.01, len - (parts.length > 1 ? 1.8 : 0)),
+                  perimeter,
+                ]}
+                strokeDashoffset={-offset}
+                rotation="-90"
+                origin="56,56"
+                onPress={() => onPick(p.key)}
+              />
+            );
+          })}
+        </Svg>
+        <View
+          pointerEvents="none"
+          style={{ position: "absolute", alignItems: "center" }}
+        >
+          <T size={10} color={C.muted}>
+            Debits
+          </T>
+          <T size={14} weight="700">
+            {currency(total)}
+          </T>
+        </View>
+      </View>
+      <View style={{ gap: 5, flex: 1, minWidth: 140 }}>
+        {parts.map((p, i) => (
+          <Hit
+            key={p.key}
+            label={p.label + ", " + currency(p.value) + ". Show source rows"}
+            selected={active === p.key}
+            onPress={() => onPick(p.key)}
+            style={{ ...row, gap: 8, paddingVertical: 5 }}
+          >
+            <View
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: 3,
+                backgroundColor: chartColors[i % chartColors.length],
+              }}
+            />
+            <T
+              size={12}
+              weight={active === p.key ? "700" : "400"}
+              style={{ flex: 1 }}
+            >
+              {p.label}
+            </T>
+            <T size={12} weight="600">
+              {currency(p.value)}
+            </T>
+          </Hit>
+        ))}
+      </View>
+    </View>
+  );
+}
+export function Answer({
+  answer: a,
+  state,
+  onRow,
+  act,
+  applyProposal,
+  busy,
+  notify,
+  onDelete,
+  onRead,
+  stopSpeech,
+  reading,
+  onNote,
+  onFile,
+}) {
+  const [expanded, setExpanded] = useState({}),
+    [split, setSplit] = useState(null);
+  const rows = state.transactions || [],
+    sections = a.sections || [],
+    index = new Map(rows.map((t) => [t.id, t]));
+  const matches = Array.from(
+    new Set(sections.flatMap((s) => s.transactionIds || [])),
+  )
+    .map((id) => index.get(id))
+    .filter(Boolean);
+  const byMonth = /month[- ]by[- ]month|by month|monthly breakdown|மாத வாரியாக|மாதவாரி|महीनेवार|महीने के हिसाब/iu.test(a.question);
+  const chartKey = (t) => byMonth ? monthLabel(t.date?.slice(0,7)) : purpose(t);
+  const parts = Object.entries(
+    matches
+      .filter(isSpending)
+      .reduce((group, t) => {
+        const k = chartKey(t);
+        group[k] = (group[k] || 0) + Math.abs(t.amountPaise);
+        return group;
+      }, {}),
+  )
+    .map(([key, value]) => ({ key, label: key, value }))
+    .filter((p) => p.value > 0);
+  const selectedChart = matches.filter(
+    (t) => isSpending(t) && chartKey(t) === split,
+  );
+  const dates = matches
+    .map((t) => t.date)
+    .filter(Boolean)
+    .sort();
+  const splitRequested =
+    /split|breakdown|chart|பிரிவு|பிரித்து|பிரிப்ப|बँटवारा|विभाजन|हिसाब|चार्ट/i.test(
+      a.question,
+    ) || !!a.chart || byMonth;
+  const guides = Array.isArray(a.guides) ? a.guides : a.guide ? [a.guide] : [];
+  return (
+    <View style={[box, { padding: 19, gap: 15 }]}>
+      <View style={{ ...row, gap: 9 }}>
+        <Tile icon="chat" size={32} />
+        <Kicker>SAVED ANSWER</Kicker>
+        <View style={{ flex: 1 }} />
+        <T size={11} color={C.muted}>
+          {day(a.createdAt, true)}
+        </T>
+      </View>
+      <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>
+        {a.question}
+      </T>
+      {a.updated && <Tag label="Updated with new evidence" />}
+      {!sections.length && a.summary && <T color={C.text}>{a.summary}</T>}
+      {sections.map((s, i) => {
+        const items = (s.transactionIds || [])
+          .map((id) => index.get(id))
+          .filter(Boolean);
+        return (
+          <View
+            key={i}
+            style={{
+              gap: 8,
+              borderTopWidth: 1,
+              borderTopColor: C.line,
+              paddingTop: 13,
+            }}
+          >
+            <T size={16} weight="600">
+              {s.title}
+            </T>
+            <T color={C.text}>{s.text}</T>
+            {!!items.length && (
+              <>
+                <Hit
+                  label={
+                    (expanded[i] ? "Hide" : "Show") +
+                    " " +
+                    s.title +
+                    " transactions"
+                  }
+                  onPress={() => setExpanded((p) => ({ ...p, [i]: !p[i] }))}
+                  style={{
+                    ...row,
+                    alignSelf: "flex-start",
+                    gap: 5,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Icon name="rows" size={15} />
+                  <T color={C.accent} size={12} weight="600">
+                    {expanded[i] ? "Hide" : "View"} {items.length} matching{" "}
+                    {items.length === 1 ? "transaction" : "transactions"}
+                  </T>
+                  <Icon name={expanded[i] ? "down" : "right"} size={12} />
+                </Hit>
+                {expanded[i] &&
+                  items.map((t) => (
+                    <TransactionRow key={t.id} item={t} onOpen={onRow} />
+                  ))}
+              </>
+            )}
+            {(s.sourceUrl || s.url) &&
+              /^https:\/\//.test(s.sourceUrl || s.url) && (
+                <Button
+                  kind="quiet"
+                  small
+                  label="Open institution instructions"
+                  onPress={() => Linking.openURL(s.sourceUrl || s.url)}
+                />
+              )}
+          </View>
+        );
+      })}
+      {splitRequested && parts.length > 0 && (
+        <View
+          style={{
+            borderTopWidth: 1,
+            borderTopColor: C.line,
+            paddingTop: 12,
+            gap: 6,
+          }}
+        >
+          <T weight="600">{byMonth ? "Matching debits by month" : "Matching debits by purpose"}</T>
+          <T size={12} color={C.muted}>
+            {day(dates[0], true)} – {day(dates[dates.length - 1], true)}
+          </T>
+          <Donut
+            parts={parts}
+            active={split}
+            onPick={(v) => setSplit(split === v ? null : v)}
+          />
+          {split && (
+            <T size={12} weight="600">
+              Payments counted for {split}
+            </T>
+          )}
+          {selectedChart.map((t) => (
+            <TransactionRow key={t.id} item={t} onOpen={onRow} />
+          ))}
+        </View>
+      )}
+      {a.proposedAction?.type === "categorize" &&
+        !!a.proposedAction.ids?.length && (
+          <View style={wrap}>
+            <Button
+              small
+              icon="check"
+              label="Apply family category"
+              disabled={busy}
+              onPress={() => applyProposal(a.proposedAction)}
+            />
+          </View>
+        )}
+      {guides.map((g, i) => (
+        <View key={i} style={{ gap: 5 }}>
+          <T weight="600">{g.title || g.contact || g.institution}</T>
+          <T>{g.text || g.instructions}</T>
+          {g.url && /^https:\/\//.test(g.url) && (
+            <Button
+              small
+              label="Open official guidance"
+              onPress={() => Linking.openURL(g.url)}
+            />
+          )}
+        </View>
+      ))}
+      <View
+        style={{
+          ...wrap,
+          borderTopWidth: 1,
+          borderTopColor: C.line,
+          paddingTop: 12,
+        }}
+      >
+        {[
+          [1, "like", "Helpful"],
+          [-1, "unlike", "Unhelpful"],
+        ].map(([v, icon, label]) => (
+          <Button
+            key={label}
+            icon={icon}
+            small
+            selected={a.rating === v}
+            label={label}
+            onPress={() =>
+              act("rate", { answerId: a.id, rating: a.rating === v ? 0 : v })
+            }
+          />
+        ))}
+        <Button
+          icon="copy"
+          label="Copy"
+          small
+          onPress={() => notify(answerText(a, state))}
+        />
+        <Button
+          small
+          icon={reading ? "stop" : "volume"}
+          label={reading ? "Stop reading" : "Read aloud"}
+          onPress={reading ? stopSpeech : () => onRead(a)}
+        />
+        <Button
+          small
+          icon="note"
+          label="Make visit note"
+          onPress={() => onNote(a)}
+        />
+        <Button
+          small
+          icon="trash"
+          label="Delete"
+          kind="quiet"
+          onPress={() => onDelete(a)}
+        />
+      </View>
+    </View>
+  );
+}
+export function History({ state, openAnswer }) {
+  const [q, setQ] = useState("");
+  const list = [...(state.answers || [])]
+    .reverse()
+    .filter((a) => a.question?.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <Panel title="Financial questions and answers">
+      <TourControl screen="Saved answers">
+        <TextInput
+          accessibilityLabel="Find a saved answer"
+          placeholder="Search saved questions"
+          placeholderTextColor={C.muted}
+          value={q}
+          onChangeText={setQ}
+          style={field}
+        />
+      </TourControl>
+      {list.length ? (
+        list.map((a) => (
+          <Hit
+            label={"Reopen " + a.question}
+            onPress={() => openAnswer(a.id)}
+            key={a.id}
+            style={{
+              ...row,
+              gap: 10,
+              paddingVertical: 13,
+              borderBottomColor: C.line,
+              borderBottomWidth: 1,
+            }}
+          >
+            <Tile icon="chat" size={34} />
+            <View style={{ flex: 1, gap: 4 }}>
+              <T weight="600">{a.question}</T>
+              <T size={12} color={C.muted}>
+                {day(a.createdAt, true)}
+                {a.updated ? " · Updated with new evidence" : ""}
+              </T>
+            </View>
+            <Icon name="right" size={15} />
+          </Hit>
+        ))
+      ) : (
+        <Empty
+          title={
+            q ? "No matching answers" : "Your saved answers will appear here"
+          }
+          body={
+            q
+              ? "Try another phrase."
+              : "Ask Tavomi a financial question. Its answer and source references are saved together."
+          }
+          icon="chat"
+        />
+      )}
+    </Panel>
+  );
+}
+export function Notes({ state, edit, remove, preview }) {
+  return (
+    <Panel
+      title="Your visit notes"
+      action={
+        <TourControl screen="Visit notes">
+          <Button label="New note" small icon="plus" onPress={() => edit(null)} />
+        </TourControl>
+      }
+    >
+      {state.notes?.length ? (
+        state.notes.map((n) => (
+          <View
+            key={n.id}
+            style={{
+              gap: 8,
+              borderTopColor: C.line,
+              borderTopWidth: 1,
+              paddingVertical: 13,
+            }}
+          >
+            <T size={17} weight="600">
+              {n.title}
+            </T>
+            <Tag label={n.status || "Open"} tone="neutral" />
+            <T color={C.muted} numberOfLines={3}>
+              {n.text}
+            </T>
+            <View style={wrap}>
+              <Button small icon="edit" label="Edit" onPress={() => edit(n)} />
+              <Button
+                small
+                icon="file"
+                label="Preview export"
+                onPress={() => preview(n)}
+              />
+              <Button
+                small
+                kind="quiet"
+                icon="trash"
+                label="Delete"
+                onPress={() => remove(n)}
+              />
+            </View>
+          </View>
+        ))
+      ) : (
+        <Empty
+          title="Prepare a visit note"
+          body="Collect the questions and records you want to take to the bank, insurer or jeweller."
+          icon="note"
+        />
+      )}
+    </Panel>
+  );
+}
+export function NoteEditor({ note, onSave }) {
+  const [title, setTitle] = useState(note?.title || ""),
+    [body, setBody] = useState(note?.text || ""),
+    [status, setStatus] = useState(note?.status || "open");
+  return (
+    <View style={{ gap: 11 }}>
+      <T size={12} weight="600">
+        Note title
+      </T>
+      <TextInput
+        accessibilityLabel="Note title"
+        value={title}
+        onChangeText={setTitle}
+        placeholder="Visit to the jeweller"
+        placeholderTextColor={C.muted}
+        style={field}
+      />
+      <T size={12} weight="600">
+        Questions and records to take
+      </T>
+      <TextInput
+        accessibilityLabel="Visit note text"
+        multiline
+        value={body}
+        onChangeText={setBody}
+        style={[field, { minHeight: 130, textAlignVertical: "top" }]}
+      />
+      <T size={12} weight="600">
+        Progress
+      </T>
+      <View style={wrap}>
+        {["open", "contacted", "submitted"].map((s) => (
+          <Button
+            key={s}
+            label={s[0].toUpperCase() + s.slice(1)}
+            small
+            selected={status === s}
+            onPress={() => setStatus(s)}
+          />
+        ))}
+      </View>
+      <Button
+        kind="primary"
+        icon="save"
+        label="Save note"
+        disabled={!title.trim() || !body.trim()}
+        onPress={() =>
+          onSave({
+            ...note,
+            title: masked(title.trim()),
+            text: masked(body.trim()),
+            status,
+          })
+        }
+      />
+    </View>
+  );
+}
+export function ExportPreview({ note, state, exportText, onDone }) {
+  const [recipient, setRecipient] = useState(""),
+    [selected, setSelected] = useState([]),
+    [include, setInclude] = useState(true);
+  const docs = (state.documents || []).filter((d) => selected.includes(d.id));
+  const text = masked(
+    [
+      note.title,
+      recipient.trim() ? "Prepared for " + recipient.trim() : "",
+      include ? note.text : "",
+      docs.length
+        ? "Document references\n" +
+          docs
+            .map((d) => "• " + d.name + (d.detail ? " — " + d.detail : ""))
+            .join("\n")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+  return (
+    <View style={{ gap: 12 }}>
+      <T color={C.muted}>
+        Choose the content for your text file. You can send the download to the
+        recipient yourself.
+      </T>
+      <TextInput
+        accessibilityLabel="Intended recipient"
+        placeholder="Recipient or institution (optional)"
+        placeholderTextColor={C.muted}
+        value={recipient}
+        onChangeText={setRecipient}
+        style={field}
+      />
+      <Button
+        label="Include note text"
+        small
+        icon={include ? "check" : "note"}
+        selected={include}
+        onPress={() => setInclude(!include)}
+      />
+      <T size={13} weight="600">
+        Include document references
+      </T>
+      <View style={wrap}>
+        {(state.documents || []).map((d) => (
+          <Button
+            small
+            key={d.id}
+            label={d.name}
+            selected={selected.includes(d.id)}
+            onPress={() =>
+              setSelected(
+                selected.includes(d.id)
+                  ? selected.filter((x) => x !== d.id)
+                  : [...selected, d.id],
+              )
+            }
+          />
+        ))}
+      </View>
+      <View
+        style={{
+          backgroundColor: C.pale,
+          padding: 14,
+          borderRadius: 10,
+          gap: 8,
+        }}
+      >
+        <Kicker>EXPORT PREVIEW</Kicker>
+        <T selectable>{text}</T>
+      </View>
+      <Button
+        kind="primary"
+        icon="file"
+        label="Download masked note"
+        disabled={!include && !selected.length}
+        onPress={async () => {
+          if (await exportText(text, "Tavomi-visit-note.txt")) onDone();
+        }}
+      />
+    </View>
+  );
+}

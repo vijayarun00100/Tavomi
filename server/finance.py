@@ -1,0 +1,857 @@
+"""Case-scoped evidence matching and reproducible financial answers."""
+
+import json
+import os
+import re
+from datetime import UTC, date, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from . import fixtures
+from .catalog import BRANDS, GUIDES, LABELS, TOPICS
+from .ingest import read_upload
+from .services import mask, plan_topics
+
+demo_file = fixtures.demo_file
+__all__ = [
+    "add_demo_receipt",
+    "build_answer",
+    "demo_file",
+    "mask",
+    "read_upload",
+    "reconcile",
+    "seed_case",
+]
+
+
+def inr(paise):
+    number, fraction = divmod(abs(int(paise)), 100)
+    last = str(number)[-3:]
+    prefix = str(number)[:-3]
+    while prefix:
+        last = prefix[-2:] + "," + last
+        prefix = prefix[:-2]
+    return (
+        ("−" if paise < 0 else "")
+        + "₹"
+        + last
+        + (f".{fraction:02d}" if fraction else "")
+    )
+
+
+def badge(label, reason, next_step=None):
+    return {"label": label, "reason": reason, "next": next_step or ""}
+
+
+def strong_ref(row):
+    key = row.get("referenceKey") or ""
+    raw = str(row.get("reference", "")).strip().upper()
+    return {v for v in (key, raw if len(raw) >= 6 and "•" not in raw else "") if v}
+
+
+def directory(state):
+    result = []
+    if state.get("isSampleCase") or any(
+        d.get("id") == fixtures.BANK for d in state.get("documents", [])
+    ):
+        result.append(
+            {
+                "identifier": fixtures.SHOP_VPA,
+                "name": fixtures.SHOP,
+                "source": "Fictional merchant register",
+                "verified": False,
+                "reviewed": "2026-11-27",
+            }
+        )
+    path = os.getenv("TAVOMI_DIRECTORY")
+    if path:
+        try:
+            entries = json.loads(Path(path).read_text())
+            for entry in entries:
+                if all(
+                    isinstance(entry.get(k), str) and entry[k]
+                    for k in ("identifier", "name", "source", "reviewed")
+                ) and entry["source"].startswith("https://"):
+                    result.append(entry)
+        except (ValueError, OSError, TypeError, AttributeError):
+            pass
+    return result
+
+
+def reconcile(state):
+    documents = state.get("documents", [])
+    txs = state.get("transactions", [])
+    # Different uploads can include the same payment. A date and amount alone
+    # are not a unique payment key, even when the recipient is the same.
+    known, unique = {}, []
+    for row in txs:
+        ref = row.get("referenceKey") or (
+            row.get("reference") if "•" not in row.get("reference", "") else ""
+        )
+        key = (
+            ref,
+            row["direction"],
+            row["amountPaise"],
+            row["date"],
+            row["name"].casefold(),
+        )
+        if (
+            ref
+            and len(ref) >= 6
+            and key in known
+            and row["documentId"] != known[key]["documentId"]
+        ):
+            target = known[key]
+            extra = {
+                "documentId": row["documentId"],
+                "locator": row["locator"],
+                "label": "Overlapping statement",
+            }
+            others = target.setdefault("additionalSources", [])
+            if extra not in others:
+                others.append(extra)
+            continue
+        known[key] = row
+        unique.append(row)
+    txs = state["transactions"] = unique
+    parties = directory(state)
+    evidence = {t["id"]: [] for t in txs}
+    for doc in documents:
+        for item in doc.get("lines", []):
+            refs = strong_ref(item)
+            matches = [
+                t
+                for t in txs
+                if refs.intersection(strong_ref(t))
+                and (item.get("category") != "salary" or t["direction"] == "credit")
+                and t["amountPaise"] == item["amountPaise"]
+                and (not item.get("date") or t["date"] == item["date"])
+            ]
+            if len(matches) == 1 and item.get("category") in LABELS:
+                t = matches[0]
+                evidence[t["id"]].append(
+                    {
+                        "documentId": doc["id"],
+                        "locator": item["locator"],
+                        "label": doc["name"],
+                        "category": item["category"],
+                    }
+                )
+    known_instalments = {
+        (t["name"], t["amountPaise"], t["direction"])
+        for t in txs
+        if any(e["category"] == "gold" for e in evidence[t["id"]])
+    }
+    for t in txs:
+        t["evidence"] = evidence[t["id"]] + t.get("additionalSources", [])
+        categories = {s["category"] for s in evidence[t["id"]]}
+        base = t.get("baseCategory", t.get("category", "unknown"))
+        t.setdefault("baseCategory", base)
+        badges = []
+        candidates = [
+            p
+            for p in parties
+            if p["identifier"].casefold() == (t.get("partyId") or "").casefold()
+        ]
+        if len(candidates) == 1:
+            p = candidates[0]
+            verified = (
+                p.get("verified") is True
+                and p.get("validUntil", "") >= date.today().isoformat()
+            )
+            badges.append(
+                badge(
+                    "Recipient verified"
+                    if verified and t["direction"] == "debit"
+                    else ("Sender verified" if verified else "Directory match"),
+                    f"{p['name']} · {p['source']} · checked {p['reviewed']}. Exact payment identifier matched.",
+                )
+            )
+        elif not candidates:
+            for pattern, brand, source in BRANDS:
+                if re.search(pattern, t["name"], re.IGNORECASE):
+                    badges.append(
+                        badge(
+                            "Possible directory match",
+                            f"The wording resembles {brand}. Brand directory source: {source} (checked 27 Nov 2026). Confirm the payment identifier with the institution.",
+                        )
+                    )
+                    break
+        t["documentedCategory"] = (
+            next(iter(categories)) if len(categories) == 1 else None
+        )
+        if len(categories) > 1:
+            t.update(category="unknown", status="conflict")
+            badges.append(
+                badge(
+                    "Conflicting records",
+                    "Linked records disagree about this payment. Review each original.",
+                )
+            )
+        elif categories:
+            cat = t["documentedCategory"]
+            t.update(category=cat, status="documented")
+            badges.append(
+                badge(
+                    LABELS[cat] + " documented",
+                    "The linked record describes the purpose and matches this payment reference and amount.",
+                )
+            )
+        elif t.get("familyCategory") in LABELS:
+            t.update(category=t["familyCategory"], status="family")
+        else:
+            t.update(category=base, status="possible")
+            label = (
+                "Might be a dividend"
+                if base == "dividend"
+                or (
+                    base == "stocks"
+                    and re.search(r"\bdiv(?:idend)?\b", t["name"], re.IGNORECASE)
+                )
+                else (
+                    "Purpose unknown"
+                    if base == "unknown"
+                    else "Might be " + LABELS.get(base, base).lower()
+                )
+            )
+            if (
+                base == "unknown"
+                and (t["name"], t["amountPaise"], t["direction"]) in known_instalments
+            ):
+                label = "Might be a scheme instalment"
+            badges.append(
+                badge(
+                    label,
+                    "The statement wording is a clue. A supporting document can establish the purpose.",
+                )
+            )
+        if t.get("familyCategory"):
+            badges.append(
+                badge(
+                    "Family note",
+                    "Family category: "
+                    + LABELS.get(t["familyCategory"], t["familyCategory"]),
+                )
+            )
+        t["badges"] = badges
+    return state
+
+
+def seed_case():
+    return reconcile(fixtures.seed_case())
+
+
+def add_demo_receipt(state):
+    receipt = fixtures.receipt(2)
+    if all(d["id"] != receipt["id"] for d in state["documents"]):
+        state["documents"].append(receipt)
+    return reconcile(state)
+
+
+def ordered_topics(q):
+    hits = []
+    for key, (title, pattern) in TOPICS.items():
+        m = re.search(pattern, q, re.IGNORECASE)
+        if m:
+            heading = m[0].strip()
+            if len(heading) < 3 or heading.casefold() == "div":
+                heading = title
+            hits.append((m.start(), key, heading[:1].upper() + heading[1:]))
+    return [(k, h) for _, k, h in sorted(hits)]
+
+
+MONTHS = {
+    i + 1: re.compile(s, re.IGNORECASE)
+    for i, s in enumerate(
+        (
+            r"\bjan(?:uary)?\b|ஜனவரி|जनवरी",
+            r"\bfeb(?:ruary)?\b|பிப்ரவரி|फरवरी",
+            r"\bmar(?:ch)?\b|மார்ச்|मार्च",
+            r"\bapr(?:il)?\b|ஏப்ரல்|अप्रैल",
+            r"\bmay\b|மே மாத|मई",
+            r"\bjun(?:e)?\b|ஜூன்|जून",
+            r"\bjul(?:y)?\b|ஜூலை|जुलाई",
+            r"\baug(?:ust)?\b|ஆகஸ்ட்|अगस्त",
+            r"\bsep(?:tember)?\b|செப்டம்பர்|सितंबर",
+            r"\boct(?:ober)?\b|அக்டோபர்|अक्टूबर",
+            r"\bnov(?:ember)?\b|நவம்பர்|नवंबर",
+            r"\bdec(?:ember)?\b|டிசம்பர்|दिसंबर",
+        )
+    )
+}
+
+
+def date_filter(q, rows):
+    months = sorted((p.search(q).start(), m) for m, p in MONTHS.items() if p.search(q))
+    years = re.findall(r"\b(?:19|20)\d{2}\b", q)
+    today = date.today()
+    if re.search(r"last month|கடந்த மாத|पिछले महीने", q, re.IGNORECASE):
+        prev = date.fromordinal(today.replace(day=1).toordinal() - 1)
+        return [t for t in rows if t["date"].startswith(prev.strftime("%Y-%m"))]
+    if re.search(r"last year|கடந்த ஆண்டு|पिछले साल", q, re.IGNORECASE):
+        years = [str(today.year - 1)]
+    if years:
+        rows = [t for t in rows if t["date"][:4] in years]
+    if months:
+        allowed = {m for _, m in months}
+        if len(months) == 2 and re.search(
+            r"\b(?:to|through|between|until)\b|முதல்|से", q, re.IGNORECASE
+        ):
+            a, b = months[0][1], months[1][1]
+            allowed = {((a - 1 + i) % 12) + 1 for i in range((b - a) % 12 + 1)}
+        rows = [
+            t
+            for t in rows
+            if t["date"][5:7].isdigit() and int(t["date"][5:7]) in allowed
+        ]
+    return rows
+
+
+def repeated(rows):
+    periods = {}
+    for t in rows:
+        key = (t["name"].casefold(), t["amountPaise"], t["direction"])
+        periods.setdefault(key, set()).add(t["date"][:7])
+    return {
+        t["id"]
+        for t in rows
+        if len(periods[(t["name"].casefold(), t["amountPaise"], t["direction"])]) >= 2
+    }
+
+
+def local_text(lang, en, ta, hi):
+    return {"ta": ta, "hi": hi}.get(lang, en)
+
+
+def format_result(lang, rows, total, scope):
+    count = len(rows)
+    if not rows:
+        return local_text(
+            lang,
+            "No matching entries in the records reviewed.",
+            "பார்த்த ஆவணங்களில் பொருந்தும் பதிவுகள் இல்லை.",
+            "देखे गए दस्तावेज़ों में मिलती हुई प्रविष्टि नहीं मिली।",
+        )
+    value = inr(total)
+    if scope == "documented":
+        return local_text(
+            lang,
+            f"{count} linked payment{'s' if count != 1 else ''} document {value} in instalments. The provider still needs to confirm the current balance.",
+            f"{count} பதிவுகளின்படி தவணையாகச் செலுத்தியது {value}. தற்போதைய இருப்பை நிறுவனத்திடம் உறுதிப்படுத்தவும்.",
+            f"{count} रिकॉर्ड के अनुसार किस्तों में {value} चुकाए गए। मौजूदा शेष राशि संस्था से पूछें।",
+        )
+    if scope == "clues":
+        return local_text(
+            lang,
+            f"{count} matching entr{'ies' if count != 1 else 'y'} totalling {value}. Open the labels to see which purposes are documented.",
+            f"{count} பொருந்தும் பதிவுகளின் மொத்தம் {value}. ஆதாரத்தின் நிலையைச் சரிபார்க்கவும்.",
+            f"{count} मिलती हुई प्रविष्टियों का कुल {value} है। प्रमाण की स्थिति देखें।",
+        )
+    return local_text(
+        lang,
+        f"{count} selected entr{'ies' if count != 1 else 'y'} · {value}.",
+        f"{count} தேர்ந்தெடுத்த பதிவுகள் · {value}.",
+        f"{count} चुनी गई प्रविष्टियाँ · {value}।",
+    )
+
+
+def next_evidence_section(matches, key, heading, lang):
+    unresolved = [
+        t for t in matches if t.get("status") in ("possible", "conflict", "family")
+    ]
+    unresolved.sort(
+        key=lambda t: (
+            t.get("status") != "conflict",
+            not any(
+                b["label"] == "Might be a scheme instalment"
+                for b in t.get("badges", [])
+            ),
+            t.get("date", ""),
+            t["id"],
+        )
+    )
+    row = unresolved[0] if unresolved else None
+    if row:
+        name = mask(row["name"])
+        details = f"{row['date']} · {name} · {inr(row['amountPaise'])}"
+        category = row["category"]
+        if row["status"] == "conflict":
+            tip = local_text(
+                lang,
+                "The linked sources disagree. Compare their references and descriptions and ask the issuer which applies.",
+                "இணைக்கப்பட்ட ஆவணங்களில் முரண்பாடு உள்ளது. குறிப்பெண்களையும் விவரங்களையும் ஒப்பிட்டு, சரியான பதிவை வழங்குநரிடம் கேளுங்கள்.",
+                "जुड़े दस्तावेज़ों में अंतर है। संदर्भ और विवरण मिलाकर जारीकर्ता से पुष्टि लें।",
+            )
+        elif (
+            key in ("gold", "jeweller", "repair")
+            or category in ("gold", "repair")
+            or re.search(r"jewel|நகை|ज्वेल", name, re.IGNORECASE)
+        ):
+            tip = local_text(
+                lang,
+                "Look for the jeweller’s itemised receipt with this amount and payment reference. Its description can distinguish a scheme instalment from a purchase or repair.",
+                "இந்தத் தொகையும் பரிவர்த்தனைக் குறிப்பெண்ணும் உள்ள நகைக்கடை ரசீதைத் தேடுங்கள். அது திட்டத் தவணையா, பொருள் வாங்கியதா, பழுதுபார்ப்புக்கான செலவா என்று ரசீதின் விவரம் காட்டும்.",
+                "इस राशि और भुगतान संदर्भ वाली जौहरी की रसीद खोजें। विवरण से पता चल सकता है कि यह किस्त, खरीद या मरम्मत थी।",
+            )
+        elif category in ("stocks", "dividend"):
+            tip = local_text(
+                lang,
+                "Look for a dividend advice or broker statement with the same date, amount and reference.",
+                "இதே தேதி, தொகை, குறிப்பெண் உள்ள ஈவுத்தொகை அறிவிப்பையோ தரகர் அறிக்கையையோ தேடுங்கள்.",
+                "इसी तारीख, राशि और संदर्भ वाली लाभांश सूचना या ब्रोकर का विवरण खोजें।",
+            )
+        elif category == "debt":
+            tip = local_text(
+                lang,
+                "Look for the lender’s repayment statement showing this payment and the loan reference.",
+                "இந்தப் பரிவர்த்தனையும் கடன் குறிப்பெண்ணும் உள்ள கடன் வழங்குநரின் அறிக்கையைத் தேடுங்கள்.",
+                "ऋणदाता का विवरण खोजें जिसमें यह भुगतान और ऋण संदर्भ दोनों हों।",
+            )
+        elif category == "insurance":
+            tip = local_text(
+                lang,
+                "Look for the insurer’s premium receipt linking this payment to a policy number.",
+                "இந்தத் தொகையையும் பாலிசி எண்ணையும் இணைக்கும் காப்பீட்டு ரசீதைத் தேடுங்கள்.",
+                "बीमा कंपनी की ऐसी प्रीमियम रसीद खोजें जो इस भुगतान को पॉलिसी नंबर से जोड़ती हो।",
+            )
+        else:
+            tip = local_text(
+                lang,
+                "Look for a receipt or a written acknowledgement explaining the payment and carrying the same reference.",
+                "இந்தக் குறிப்பெண்ணும் பணம் செலுத்திய காரணமும் உள்ள ரசீது அல்லது எழுத்துப்பூர்வ ஒப்புதலைத் தேடுங்கள்.",
+                "इसी संदर्भ और भुगतान का उद्देश्य बताने वाली रसीद या लिखित पुष्टि खोजें।",
+            )
+        text = f"{details}. {tip}"
+    elif matches:
+        text = local_text(
+            lang,
+            "The matching payment purposes already have supporting records in this case.",
+            "பொருந்தும் பரிவர்த்தனைகளின் நோக்கத்துக்கு இந்த வழக்கில் ஆவண ஆதாரம் உள்ளது.",
+            "मिलते भुगतानों के उद्देश्य के लिए इस केस में दस्तावेज़ उपलब्ध हैं।",
+        )
+    else:
+        text = local_text(
+            lang,
+            "No matching payment appears in the available records.",
+            "கிடைத்த ஆவணங்களில் பொருந்தும் பரிவர்த்தனை இல்லை.",
+            "उपलब्ध रिकॉर्ड में मिलता हुआ भुगतान नहीं मिला।",
+        )
+    return {
+        "topic": key,
+        "title": heading,
+        "text": text,
+        "transactionIds": [row["id"]] if row else [],
+        "countedIds": [],
+        "totalPaise": 0,
+    }
+
+
+def build_answer(state, question, language="en", selected_ids=None, use_model=True):
+    q = mask(question).strip()[:2000]
+    lang = language if language in ("en", "ta", "hi") else "en"
+    all_rows = state.get("transactions", [])
+    rows = date_filter(q, all_rows)
+    last = next(
+        (a for a in reversed(state.get("answers", [])) if a.get("sections")), {}
+    )
+    previous = [s for s in last.get("sections", []) if s.get("topic") in TOPICS]
+    topics = ordered_topics(q)
+    evidence_request = bool(
+        re.search(
+            r"(?:missing|need(?:s)?|lacks?) (?:an? |the )?(?:supporting |itemised )?(?:receipt|evidence|proof)|(?:receipt|evidence|record|proof).*?(?:missing|to look for|look for next)|what (?:would|could) (?:confirm|prove)|(?:ரசீது|ரசீதை|ஆதாரம்).*?(?:இல்லை|தேட|காணவில்லை)|(?:रसीद|सबूत|प्रमाण).*?(?:गायब|नहीं|ढूंढ|ढूँढ|खोज)",
+            q,
+            re.IGNORECASE,
+        )
+    )
+    if use_model and not evidence_request:
+        memory = state.get("memory", {})
+        remembered = [
+            topic["title"]
+            for group in (
+                memory.get("groups", [])
+                + memory.get("blocks", [])
+                + memory.get("recent", [])
+            )
+            for topic in group.get("topics", [])
+        ]
+        planned = plan_topics(
+            q,
+            TOPICS.keys(),
+            ", ".join(
+                list(dict.fromkeys(remembered + [s["title"] for s in previous]))[-20:]
+            ),
+        )
+        if planned:
+            topics = planned
+    ordinal = re.search(
+        r"\b(first|second|third) (?:one|topic|section)|இரண்டாவது|दूसरा", q, re.IGNORECASE
+    )
+    if ordinal and previous:
+        i = {"first": 0, "second": 1, "third": 2}.get(
+            (ordinal.group(1) or "second").lower(), 1
+        )
+        if i < len(previous):
+            topics = [(previous[i].get("topic", "all"), previous[i]["title"])]
+    guides = not evidence_request and bool(
+        re.search(
+            r"(?:what|which).*\b(?:take|need|documents?)\b|\bdocuments? (?:for|required|needed)\b|bring|claim|how (?:to|do I).*file|complain|file a case|contact|next step|checklist|prepare.*note|visit note|whom|என்ன.*எடு|ஆவணங்கள்|யாரை|எப்படி|எடுத்து|புகார்|दावा|दस्तावेज|शिकायत|किससे|क्या ले",
+            q,
+            re.IGNORECASE,
+        )
+    )
+    bank_guidance = guides and re.search(
+        r"bank (?:account|deposit|balance)|(?:at|the) bank|\bSBI\b|State Bank of India|வங்கி|बैंक",
+        q,
+        re.IGNORECASE,
+    )
+    if not topics and not bank_guidance:
+        parties = [
+            t
+            for t in rows
+            if len(t["name"]) > 2 and t["name"].casefold() in q.casefold()
+        ]
+        if parties:
+            ids = {t["id"] for t in parties}
+            rows = [t for t in rows if t["id"] in ids]
+            topics = [("all", parties[0]["name"])]
+        elif previous and (
+            guides
+            or evidence_request
+            or ordinal
+            or any(p.search(q) for p in MONTHS.values())
+            or re.search(
+                r"these|those|that|same|this|split|why|balance|which|receipt|prove|next|இதில்|அதில்|இதற்கு|इसका|इनका",
+                q,
+                re.IGNORECASE,
+            )
+        ):
+            topics = [(s.get("topic", "all"), s["title"]) for s in previous][:3]
+        elif (
+            evidence_request
+            or selected_ids
+            or re.search(
+                r"total|sum|amount|spend|payment|paid|deposit|received|outflow|income|categor|chart|breakdown|show.*transaction|மொத்தம்|செலவு|கட்டணம்|कुल|भुगतान|खर्च",
+                q,
+                re.IGNORECASE,
+            )
+        ):
+            topics = [
+                (
+                    "all",
+                    local_text(
+                        lang,
+                        "Selected transactions" if selected_ids else "Transactions",
+                        "பரிவர்த்தனைகள்",
+                        "लेनदेन",
+                    ),
+                )
+            ]
+    if selected_ids:
+        chosen = set(selected_ids)
+        rows = [t for t in rows if t["id"] in chosen]
+    if (
+        re.search(
+            r"recurring\s+(?:gold|loan|insurance)|(?:regular|monthly)\s+(?:gold|loan|insurance)",
+            q,
+            re.IGNORECASE,
+        )
+        and len(topics) > 1
+        and not re.search(r"\band\b|,", q, re.IGNORECASE)
+    ):
+        keys = repeated(all_rows)
+        rows = [t for t in rows if t["id"] in keys]
+        topics = [t for t in topics if t[0] != "recurring"]
+    if re.search(r"\bcredits?\b|money received|income only", q, re.IGNORECASE):
+        rows = [t for t in rows if t["direction"] == "credit"]
+    expenses = re.search(r"\bspend(?:ing)?\b|\bexpenses?\b|செலவு|खर्च", q, re.IGNORECASE)
+    if expenses:
+        rows = [
+            t for t in rows if t["direction"] == "debit" and t["category"] != "internal"
+        ]
+    elif re.search(r"\bdebits?\b|money paid|outgoing", q, re.IGNORECASE):
+        rows = [t for t in rows if t["direction"] == "debit"]
+    sections = []
+    seen = set()
+    recurring = repeated(all_rows)
+    for key, heading in topics:
+        if key in seen:
+            continue
+        seen.add(key)
+        if key == "all":
+            matches = rows
+        elif key == "jeweller":
+            matches = [
+                t
+                for t in rows
+                if re.search(r"jewel|நகை|ज्वेल", t["name"], re.IGNORECASE)
+                or t["category"] in ("gold", "repair")
+            ]
+        elif key == "recurring":
+            matches = [t for t in rows if t["id"] in recurring]
+        elif key == "stocks":
+            matches = [t for t in rows if t["category"] in ("stocks", "dividend")]
+        elif key == "unknown":
+            matches = [
+                t
+                for t in rows
+                if t["status"] in ("possible", "conflict")
+                and t["category"] == "unknown"
+            ]
+        else:
+            matches = [t for t in rows if t["category"] == key]
+        if evidence_request:
+            if key == "gold":
+                matches = [
+                    t
+                    for t in rows
+                    if t["category"] == "gold"
+                    or any(
+                        b["label"] == "Might be a scheme instalment"
+                        for b in t.get("badges", [])
+                    )
+                ]
+            sections.append(next_evidence_section(matches, key, heading, lang))
+            continue
+        documented = key == "gold"
+        counted = (
+            [t for t in matches if t.get("documentedCategory") == "gold"]
+            if documented
+            else matches
+        )
+        asks_dividend = key == "stocks" and re.search(
+            r"dividends?|ஈவுத்தொகை|लाभांश", q, re.IGNORECASE
+        )
+        dividend_total = asks_dividend and re.search(
+            r"documented|verified|confirmed|proved|ஆவண|உறுதி|पुष्ट|प्रमाणित",
+            q,
+            re.IGNORECASE,
+        )
+        if dividend_total:
+            counted = [
+                t
+                for t in matches
+                if t.get("documentedCategory") == "dividend"
+                and t["direction"] == "credit"
+            ]
+            matches = counted
+        salary_proof = key == "salary" and re.search(
+            r"documented|confirmed|verified|pay[ -]?slips?|ஆவண|சீட்டு|உறுதி|प्रमाणित|पुष्ट|पर्ची|पेस्लिप",
+            q,
+            re.IGNORECASE,
+        )
+        if salary_proof:
+            counted = [
+                t
+                for t in matches
+                if t.get("documentedCategory") == "salary"
+                and t["direction"] == "credit"
+            ]
+            matches = counted
+        out = sum(t["amountPaise"] for t in counted if t["direction"] == "debit")
+        incoming = sum(t["amountPaise"] for t in counted if t["direction"] == "credit")
+        net = out - incoming if out else incoming
+        text = format_result(
+            lang, counted, net, "documented" if documented else "clues"
+        )
+        if salary_proof:
+            text = local_text(
+                lang,
+                f"Payslips support {len(counted)} salary credits totalling {inr(incoming)}.",
+                f"{len(counted)} சம்பள வரவுகளுக்குச் சம்பளச் சீட்டுகள் உள்ளன. மொத்தம் {inr(incoming)}.",
+                f"{len(counted)} वेतन जमा की पुष्टि वेतन पर्चियों से होती है। कुल {inr(incoming)}।",
+            )
+        if dividend_total:
+            text = local_text(
+                lang,
+                f"Linked records document {inr(incoming)} in dividend credits across {len(counted)} entries.",
+                f"இணைக்கப்பட்ட ஆவணங்களின்படி {len(counted)} பதிவுகளில் உறுதிப்படுத்தப்பட்ட ஈவுத்தொகை {inr(incoming)}.",
+                f"जुड़े हुए दस्तावेज़ों में {len(counted)} प्रविष्टियों से {inr(incoming)} का लाभांश प्रमाणित है।",
+            )
+        if out and incoming:
+            text = local_text(
+                lang,
+                f"Paid {inr(out)} and received {inr(incoming)}. Net outflow {inr(net)}.",
+                f"செலுத்தியது {inr(out)}, வரவு {inr(incoming)}. நிகர செலவு {inr(net)}.",
+                f"भुगतान {inr(out)}, प्राप्त {inr(incoming)}। शुद्ध निकासी {inr(net)}।",
+            )
+        if documented and matches and len(matches) != len(counted):
+            text += local_text(
+                lang,
+                " Additional leads need supporting records.",
+                " மேலும் சில பதிவுகளுக்கு ஆதாரம் தேவை.",
+                " कुछ अन्य प्रविष्टियों का प्रमाण चाहिए।",
+            )
+        labels = list(
+            dict.fromkeys(
+                b["label"]
+                for t in matches
+                for b in t.get("badges", [])
+                if b["label"].startswith("Might be")
+            )
+        )
+        if key == "stocks" and any("dividend" in l for l in labels):
+            text += local_text(
+                lang,
+                " This includes a possible dividend. A dividend advice or holdings statement would confirm the lead.",
+                " இது ஈவுத்தொகையாக இருக்கலாம். நிறுவனத்தின் பதிவைச் சரிபாருங்கள்.",
+                " यह संभावित लाभांश है। कंपनी की सूचना से इसकी पुष्टि करें।",
+            )
+        sections.append(
+            {
+                "topic": key,
+                "title": heading,
+                "text": text,
+                "badges": labels,
+                "transactionIds": [t["id"] for t in matches],
+                "countedIds": [t["id"] for t in counted],
+                "totalPaise": net,
+                "debitPaise": out,
+                "creditPaise": incoming,
+            }
+        )
+    asks_combined = re.search(
+        r"combined|altogether|grand total|total (?:of |for )?(?:all |both|those|them|these)|together|சேர்த்து|ஒன்றாக|मिलाकर|कुल जोड़",
+        q,
+        re.IGNORECASE,
+    )
+    if asks_combined and not evidence_request and len(sections) > 1:
+        ids = {i for section in sections for i in section["countedIds"]}
+        unique = [t for t in all_rows if t["id"] in ids]
+        paid = sum(t["amountPaise"] for t in unique if t["direction"] == "debit")
+        received = sum(t["amountPaise"] for t in unique if t["direction"] == "credit")
+        sections.append(
+            {
+                "title": local_text(lang, "Combined total", "சேர்த்த மொத்தம்", "संयुक्त कुल"),
+                "topic": "combined",
+                "text": local_text(
+                    lang,
+                    f"{len(unique)} distinct entries. Paid {inr(paid)} and received {inr(received)}.",
+                    f"{len(unique)} தனிப் பதிவுகள். செலுத்தியது {inr(paid)}, வரவு {inr(received)}.",
+                    f"{len(unique)} अलग प्रविष्टियाँ। भुगतान {inr(paid)}, प्राप्त {inr(received)}।",
+                ),
+                "transactionIds": [t["id"] for t in unique],
+                "countedIds": [t["id"] for t in unique],
+                "totalPaise": paid - received if paid else received,
+                "debitPaise": paid,
+                "creditPaise": received,
+            }
+        )
+    if guides:
+        is_complaint = bool(
+            re.search(r"complain|file a case|புகார்|शिकायत", q, re.IGNORECASE)
+        )
+        guide_keys = (
+            ["insuranceComplaint" if "insurance" in seen else "complaint"]
+            if is_complaint
+            else [key for key, _ in topics if key in GUIDES]
+        )
+        if not is_complaint and bank_guidance:
+            guide_keys.append(
+                "sbiBank"
+                if re.search(r"\bSBI\b|State Bank of India", q, re.IGNORECASE)
+                else "bank"
+            )
+        for key in dict.fromkeys(guide_keys):
+            office, action, link = GUIDES[key]
+            if key == "insurance" and re.search(
+                r"\bLIC\b|Life Insurance Corporation", q, re.IGNORECASE
+            ):
+                link = "https://licindia.in/web/guest/help-us-to-serve-you-better"
+            body = guide_translation(key, lang, action)
+            sections.append(
+                {
+                    "title": office,
+                    "topic": "guide",
+                    "text": body,
+                    "transactionIds": [],
+                    "totalPaise": 0,
+                    "sourceUrl": link,
+                }
+            )
+    if sections:
+        summary = " ".join(s["text"] for s in sections)[:1650]
+    else:
+        summary = local_text(
+            lang,
+            "Which payment would you like to trace? Try a recipient, a date, or a category such as gold, debt or dividends.",
+            "எந்தப் பரிவர்த்தனையைப் பார்க்க விரும்புகிறீர்கள்? பெயர், தேதி அல்லது தங்கம், கடன், பங்கு போன்ற வகையைச் சொல்லுங்கள்.",
+            "किस भुगतान की जानकारी चाहिए? नाम, तारीख या सोना, कर्ज या लाभांश जैसी श्रेणी बताइए।",
+        )
+    answer = {
+        "id": str(uuid4()),
+        "question": q,
+        "language": lang,
+        "summary": summary,
+        "sections": sections,
+        "rating": 0,
+        "createdAt": datetime.now(UTC).isoformat(),
+    }
+    category_command = re.search(
+        r"categori[sz]e|classify|(?:label|mark|tag).+\bas\b|வகைப்படுத்த|வகை மாற்ற|श्रेणी बदल|श्रेणी में",
+        q,
+        re.IGNORECASE,
+    )
+    if category_command:
+        ids = set(selected_ids or [])
+        target = next((k for k, _ in reversed(topics) if k in LABELS), None)
+        found = [t["id"] for t in all_rows if t["id"] in ids]
+        if found and target:
+            answer["proposedAction"] = {
+                "type": "categorize",
+                "ids": found,
+                "category": target,
+            }
+            answer["summary"] = local_text(
+                lang,
+                f"Apply the family label “{LABELS[target]}” to {len(found)} selected entries? The original evidence will stay linked.",
+                f"தேர்ந்தெடுத்த {len(found)} பதிவுகளின் குடும்ப வகையை மாற்றலாமா?",
+                f"क्या {len(found)} चुनी हुई प्रविष्टियों की पारिवारिक श्रेणी बदलें?",
+            )
+        else:
+            answer["summary"] = local_text(
+                lang,
+                "Select the transactions and name their new category. I’ll show the change for confirmation.",
+                "பதிவுகளைத் தேர்ந்தெடுத்து புதிய வகையைக் கூறுங்கள்.",
+                "प्रविष्टियाँ चुनें और उनकी नई श्रेणी बताइए।",
+            )
+    return answer
+
+
+def guide_translation(key, lang, en):
+    per_topic = {
+        "bank": (
+            "வங்கிக் கணக்கு விவரம், இறப்புச் சான்றிதழ், உங்கள் அடையாள ஆவணம் ஆகியவற்றைக் கிளைக்கு எடுத்துச் செல்லுங்கள். இந்தக் கணக்கிற்கான படிவத்தையும் தேவையான ஆவணங்களையும் கேளுங்கள்.",
+            "खाते का विवरण, मृत्यु प्रमाणपत्र और अपना पहचान पत्र शाखा ले जाएँ। इस खाते के लिए लागू दावा फ़ॉर्म और आवश्यक दस्तावेज़ पूछें।",
+        ),
+        "gold": (
+            "பணம் செலுத்திய ரசீதுகளையும் வங்கிப் பதிவுகளையும் கடைக்கு எடுத்துச் செல்லுங்கள். திட்டத்தின் தற்போதைய இருப்பையும் தேவையான ஆவணங்களையும் எழுத்தில் கேளுங்கள்.",
+            "रसीदें और बैंक प्रविष्टियाँ लेकर जौहरी से मौजूदा योजना शेष और ज़रूरी दस्तावेज़ लिखित में पूछें।",
+        ),
+        "debt": (
+            "கடன் ஒப்பந்தம் மற்றும் தவணைப் பதிவுகளுடன் கடன் நிறுவனத்திடம் தற்போதைய கடன் அறிக்கையைக் கேளுங்கள்.",
+            "ऋण समझौता और भुगतान रिकॉर्ड लेकर ऋणदाता से नवीनतम बकाया विवरण माँगें।",
+        ),
+        "stocks": (
+            "டீமேட் கணக்கை நிர்வகிக்கும் நிறுவனத்திடம் பங்குகளை வாரிசுக்கு மாற்றும் முறையைக் கேளுங்கள். டீமேட் அறிக்கை மற்றும் இறப்புச் சான்றுடன் தேவையான ஆவணப் பட்டியலை உறுதி செய்யுங்கள்.",
+            "डीमैट स्टेटमेंट और मृत्यु प्रमाणपत्र लेकर डिपॉजिटरी पार्टिसिपेंट से उत्तराधिकार के लिए दस्तावेज़ सूची माँगें।",
+        ),
+        "insurance": (
+            "பாலிசி எண் மற்றும் இறப்புச் சான்றுடன் காப்பீட்டு நிறுவனத்தின் சேவைக் கிளையில் உரிய படிவத்தைக் கேளுங்கள்.",
+            "पॉलिसी नंबर और मृत्यु प्रमाणपत्र के साथ बीमा कंपनी से दावा फॉर्म और दस्तावेज़ सूची माँगें।",
+        ),
+        "tax": (
+            "வரி ஆண்டையும் பணம் திரும்பிய பதிவையும் சரிபார்த்து அதிகாரப்பூர்வ வருமான வரி உதவி மையத்தை அணுகுங்கள்.",
+            "कर वर्ष और रिफंड संदर्भ जाँचकर आधिकारिक आयकर सहायता केंद्र से संपर्क करें।",
+        ),
+        "complaint": (
+            "தேதிகள், ஆதாரங்கள் மற்றும் நீங்கள் எதிர்பார்க்கும் தீர்வை எழுதி, புகார் கொடுத்ததற்கான ஒப்புதலைப் பெறுங்கள்.",
+            "घटनाओं की तारीख, दस्तावेज़ और अपेक्षित समाधान लिखें और शिकायत की पावती लें।",
+        ),
+    }
+    ta, hi = per_topic.get(
+        {"jeweller": "gold", "insuranceComplaint": "complaint", "sbiBank": "bank"}.get(
+            key, key
+        ),
+        ("", ""),
+    )
+    return local_text(lang, en, ta or en, hi or en)

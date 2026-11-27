@@ -1,0 +1,74 @@
+{
+  "urgent": [
+    "kill myself",
+    "end my life",
+    "hurt myself",
+    "harm myself",
+    "can't keep myself safe",
+    "cannot keep myself safe",
+    "want to die",
+    "thinking of suicide",
+    "suicidal",
+    "தற்கொலை செய்ய",
+    "உயிரை மாய்த்து",
+    "என்னை காயப்படுத்த",
+    "சாக வேண்டும்",
+    "சாகணும்",
+    "தற்கொலை எண்ணம்",
+    "खुदकुशी करना",
+    "आत्महत्या करना",
+    "आत्महत्या के विचार",
+    "खुद को नुकसान",
+    "मरना चाहता",
+    "मरना चाहती",
+    "जान देना"
+  ],
+  "contacts": [
+    {
+      "name": "Emergency response",
+      "kind": "emergency",
+      "phone": "112",
+      "dial": "tel:112",
+      "url": "https://www.mha.gov.in/emergency-response-support-system-erss",
+      "country": "IN"
+    },
+    {
+      "name": "Tele MANAS",
+      "kind": "support",
+      "phone": "14416",
+      "dial": "tel:+9114416?oai_link_source=model_response_hotline",
+      "url": "https://telemanas.mohfw.gov.in/home?oai_link_source=model_response_hotline",
+      "country": "IN"
+    }
+  ],
+  "low": [
+    "i feel low",
+    "i'm feeling low",
+    "i feel overwhelmed",
+    "i'm overwhelmed",
+    "i'm feeling overwhelmed",
+    "this is overwhelming",
+    "i feel very sad",
+    "மனம் சோர்வாக",
+    "மனசு கஷ்டமா",
+    "மனசு பாரமா",
+    "மனசு சரியில்லை",
+    "मन उदास",
+    "बहुत उदास",
+    "बहुत भारी लग",
+    "घबरा रहा",
+    "घबरा रही"
+  ],
+  "pause": [
+    "take a moment",
+    "pause the case",
+    "pause case",
+    "need a break",
+    "ஒரு இடைவேளை",
+    "சிறிது இடைவெளி",
+    "சற்று ஓய்வு",
+    "थोड़ा रुक",
+    "विराम",
+    "ब्रेक चाहिए"
+  ]
+}

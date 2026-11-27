@@ -1,0 +1,1098 @@
+"""Tavomi HTTP API. Every financial read and write resolves the current case membership."""
+
+import asyncio
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import secrets
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import UploadFile
+
+from . import db, worker
+from .catalog import LABELS
+from .finance import (
+    add_demo_receipt,
+    build_answer,
+    demo_file,
+    mask,
+    seed_case,
+)
+from .fixtures import BANK as SAMPLE_STATEMENT
+from .preview import preview_original
+from .services import (
+    DictationError,
+    features,
+    is_support_request,
+    transcribe,
+    voice_provider,
+)
+
+MEGABYTE = 1024 * 1024
+MAX_FILE = 20_000_000
+EXTENSIONS = {
+    ".csv",
+    ".xlsx",
+    ".xls",
+    ".docx",
+    ".doc",
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".txt",
+    ".tif",
+    ".tiff",
+}
+LANGUAGES = {"en", "hi", "ta"}
+GOOGLE_PICTURE = re.compile(
+    r"https://lh[1-6]\.googleusercontent\.com/[A-Za-z0-9_~.%=-][A-Za-z0-9_~.%!$&'()*+,;=:@/?-]*"
+)
+FAMILY_ARCHIVE_EMAIL_DIGEST = (
+    "1006694bc28254a8a0796b180c6ad518b4ec4ad38590caa355f4b508280fd8ea"
+)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.init()
+    stop = threading.Event()
+    thread = None
+    if not db.DSN and os.getenv("TAVOMI_INLINE_WORKER", "1") == "1":
+        thread = threading.Thread(target=worker.run, args=(stop,), daemon=True)
+        thread.start()
+    yield
+    stop.set()
+    if thread:
+        thread.join(timeout=2)
+
+
+app = FastAPI(title="Tavomi", lifespan=lifespan)
+
+
+class RequestLimits:
+    """Bound chunked bodies as well as posted content lengths before multipart spooling."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        limit = {"/api/upload": MAX_FILE + 65536, "/api/voice": 12_000_000}.get(
+            path, 128 * 1024
+        )
+        size = 0
+        value = dict(scope["headers"]).get(b"content-length", b"0")
+        if not value.isdigit() or int(value) > limit:
+            return await JSONResponse(
+                {"detail": "Request exceeds the size limit."}, 413
+            )(scope, receive, send)
+
+        async def bounded():
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > limit:
+                raise HTTPException(413, "Request exceeds the size limit.")
+            return message
+
+        async def private_send(message):
+            if message["type"] == "http.response.start" and path.startswith("/api/"):
+                message["headers"].extend(
+                    [
+                        (b"cache-control", b"no-store"),
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"referrer-policy", b"no-referrer"),
+                    ]
+                )
+            await send(message)
+
+        await self.app(scope, bounded, private_send)
+
+
+app.add_middleware(RequestLimits)
+
+
+@app.exception_handler(db.CaseUnavailable)
+async def unavailable(_request, _exc):
+    return JSONResponse({"detail": "Case access changed. Sign in again."}, 401)
+
+
+def require(value, detail, status=422):
+    if not value:
+        raise HTTPException(status, detail)
+
+
+def field(body, key, maximum, allow_empty=False):
+    text = body.get(key, "")
+    require(
+        isinstance(text, str)
+        and len(text) <= maximum
+        and (allow_empty or text.strip()),
+        "Invalid " + key + ".",
+    )
+    return text.strip()
+
+
+def session(request, connection):
+    token = request.headers.get("Authorization", "")
+    require(
+        token.startswith("Bearer ") and len(token) <= 160,
+        "Sign in to access this case.",
+        401,
+    )
+    if db.DSN:
+        connection.execute(
+            "SELECT set_config('tavomi.session_digest',?,true)", (db.digest(token[7:]),)
+        )
+        row = connection.execute(
+            "SELECT p.*,tavomi_is_family_archive() AS is_family_archive FROM tavomi_session_profile() p"
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """SELECT s.user_id,s.case_id,u.name,u.demo,m.role,u.picture,f.case_id IS NOT NULL AS is_family_archive
+            FROM sessions s JOIN users u ON u.id=s.user_id JOIN members m ON m.case_id=s.case_id AND m.user_id=s.user_id
+            LEFT JOIN family_archive f ON f.case_id=s.case_id WHERE s.digest=? AND s.expires>?
+            AND (f.case_id IS NULL OR (f.owner_id=s.user_id AND s.archive_verified=1 AND m.role='owner'))""",
+            (db.digest(token[7:]), int(time.time())),
+        ).fetchone()
+    require(row, "Session expired or access was removed.", 401)
+    return dict(row) | {"user_id": str(row["user_id"]), "case_id": str(row["case_id"])}
+
+
+def expected_case(request, person):
+    expected = request.headers.get("X-Tavomi-Case")
+    require(
+        expected is None or expected == person["case_id"],
+        "The workspace changed. Reopen it and try again.",
+        409,
+    )
+
+
+def sample_case(case):
+    if "isSampleCase" in case:
+        return case["isSampleCase"]
+    return any(d["id"] == SAMPLE_STATEMENT for d in case["documents"])
+
+
+def folder_id(case, value):
+    if value is None:
+        return None
+    require(
+        isinstance(value, str) and any(f["id"] == value for f in case["folders"]),
+        "Folder not found in this workspace.",
+        404,
+    )
+    return value
+
+
+def clean(value):
+    if isinstance(value, list):
+        return [clean(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            k: clean(v)
+            for k, v in value.items()
+            if not k.startswith("_") and k not in {"panFingerprints", "referenceKey"}
+        }
+    return value
+
+
+def view(connection, person, case=None):
+    if case is None:
+        case, _ = db.read_case(connection, person["case_id"])
+    return clean(
+        {
+            **case,
+            "userId": person["user_id"],
+            "caseId": person["case_id"],
+            "isDemo": bool(person["demo"]),
+            "isSampleCase": sample_case(case),
+            "isFamilyArchive": bool(person.get("is_family_archive")),
+            "documents": [{"folderId": None, **doc} for doc in case["documents"]],
+            "userName": person["name"],
+            "userPicture": None if person["demo"] else person["picture"],
+            "role": person["role"],
+            "answers": worker.current_answers(
+                connection, person["user_id"], person["case_id"], case
+            ),
+        }
+    )
+
+
+def trusted_google_picture(picture):
+    if (
+        isinstance(picture, str)
+        and len(picture) <= 2048
+        and GOOGLE_PICTURE.fullmatch(picture)
+    ):
+        return picture
+    return None
+
+
+def archive_eligible(claims):
+    email = claims.get("email")
+    return (
+        claims.get("email_verified") is True
+        and isinstance(email, str)
+        and email.isascii()
+        and secrets.compare_digest(
+            db.digest(email.strip().casefold()), FAMILY_ARCHIVE_EMAIL_DIGEST
+        )
+    )
+
+
+def login(subject=None, name="Meena", picture=None, archive_verified=False):
+    issuer = "https://accounts.google.com"
+    picture = trusted_google_picture(picture) if subject else None
+    with db.transaction(True) as connection:
+        seed = seed_case() if not subject else {"documents": [], "transactions": []}
+        seed["isDemo"] = not bool(subject)
+        seed["isSampleCase"] = not bool(subject)
+        data = db.initial_case(
+            "Appa’s financial records" if not subject else "Family case", seed
+        )
+        if db.DSN:
+            token = secrets.token_urlsafe(32)
+            hashed = db.digest(token)
+            created = connection.execute(
+                "SELECT tavomi_signin(?,?,?,?,?) AS created",
+                (subject, name, db.case_metadata(data), hashed, picture),
+            ).fetchone()["created"]
+            connection.execute(
+                "SELECT set_config('tavomi.session_digest',?,true)", (hashed,)
+            )
+            person = dict(
+                connection.execute("SELECT * FROM tavomi_session_profile()").fetchone()
+            )
+            person.update(
+                user_id=str(person["user_id"]), case_id=str(person["case_id"])
+            )
+            if created:
+                db.store_transactions(
+                    connection, person["case_id"], data["transactions"]
+                )
+            if subject:
+                db.archive_access(connection, hashed, subject, archive_verified)
+            return {"token": token, "state": view(connection, person)}
+        identity = None
+        if subject:
+            identity = connection.execute(
+                "SELECT user_id FROM identities WHERE issuer=? AND subject=?",
+                (issuer, subject),
+            ).fetchone()
+        if identity:
+            uid = str(identity["user_id"])
+            case = connection.execute(
+                """SELECT m.case_id FROM members m WHERE m.user_id=?
+                AND NOT EXISTS(SELECT 1 FROM family_archive f WHERE f.case_id=m.case_id)
+                ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,m.case_id LIMIT 1""",
+                (uid,),
+            ).fetchone()
+            cid = str(case["case_id"])
+            picture = connection.execute(
+                "UPDATE users SET name=?,picture=COALESCE(?,picture) WHERE id=? RETURNING picture",
+                (name, picture, uid),
+            ).fetchone()["picture"]
+        else:
+            uid = str(
+                connection.execute(
+                    "INSERT INTO users(name,demo,picture) VALUES(?,?,?) RETURNING id",
+                    (name, int(not subject), picture),
+                ).fetchone()["id"]
+            )
+            if subject:
+                connection.execute(
+                    "INSERT INTO identities(issuer,subject,user_id) VALUES(?,?,?)",
+                    (issuer, subject, uid),
+                )
+            cid = db.new_case(connection, uid, data)
+        token = db.make_session(connection, uid, cid)
+        if subject:
+            db.archive_access(connection, db.digest(token), subject, archive_verified)
+        role = connection.execute(
+            "SELECT role FROM members WHERE case_id=? AND user_id=?", (cid, uid)
+        ).fetchone()["role"]
+        return {
+            "token": token,
+            "state": view(
+                connection,
+                {
+                    "user_id": uid,
+                    "case_id": cid,
+                    "name": name,
+                    "picture": picture,
+                    "demo": not subject,
+                    "role": role,
+                },
+            ),
+        }
+
+
+@app.get("/api/features")
+def capability_list():
+    return features()
+
+
+@app.get("/api/health")
+def health():
+    with db.transaction() as connection:
+        connection.execute("SELECT 1")
+    return {"status": "ok"}
+
+
+@app.post("/api/session/demo")
+def start_demo():
+    return login()
+
+
+def verified_google_claims(body, invalid_status=401):
+    audiences = {
+        s.strip()
+        for key in ("GOOGLE_CLIENT_IDS", "GOOGLE_WEB_CLIENT_ID", "GOOGLE_CLIENT_ID")
+        for s in os.getenv(key, "").split(",")
+        if s.strip()
+    }
+    require(audiences, "Google sign-in is not configured.", 503)
+    token = field(body, "idToken", 12000)
+    from google.auth.exceptions import GoogleAuthError
+    from google.auth.transport.requests import Request as GoogleRequest
+    from google.oauth2 import id_token
+
+    try:
+        claims = id_token.verify_oauth2_token(
+            token, GoogleRequest(), audience=list(audiences)
+        )
+    except (ValueError, GoogleAuthError):
+        raise HTTPException(invalid_status, "Google could not verify this sign-in.")
+    require(
+        claims.get("iss") in ("accounts.google.com", "https://accounts.google.com")
+        and claims.get("aud") in audiences
+        and isinstance(claims.get("sub"), str)
+        and bool(claims["sub"]),
+        "Google identity is invalid.",
+        invalid_status,
+    )
+    return claims
+
+
+@app.post("/api/session/google")
+def start_google(body: dict):
+    claims = verified_google_claims(body)
+    return login(
+        claims["sub"],
+        mask(claims.get("name") or "Family member")[:100],
+        claims.get("picture"),
+        archive_eligible(claims),
+    )
+
+
+@app.post("/api/session/google/photo")
+def refresh_google_photo(request: Request, body: dict):
+    with db.transaction() as connection:
+        person = session(request, connection)
+        require(not person["demo"], "A signed-in Google account is required.", 403)
+
+    # Verification may fetch signing keys. Recheck the bearer in the write transaction.
+    claims = verified_google_claims(body, invalid_status=403)
+    subject, picture = claims["sub"], trusted_google_picture(claims.get("picture"))
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        if db.DSN:
+            row = connection.execute(
+                "SELECT picture FROM tavomi_refresh_picture(?,?)", (subject, picture)
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """UPDATE users SET picture=COALESCE(?,picture)
+                WHERE id=? AND demo=0 AND EXISTS (
+                    SELECT 1 FROM identities i WHERE i.user_id=users.id
+                    AND i.issuer='https://accounts.google.com' AND i.subject=?
+                ) RETURNING picture""",
+                (picture, person["user_id"], subject),
+            ).fetchone()
+        require(row, "This Google account does not match the active account.", 403)
+        db.archive_access(
+            connection,
+            db.digest(request.headers["Authorization"][7:]),
+            subject,
+            archive_eligible(claims),
+        )
+        return {"userPicture": row["picture"]}
+
+
+@app.post("/api/session/logout")
+def logout(request: Request):
+    with db.transaction(True) as connection:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if db.DSN:
+            connection.execute(
+                "SELECT set_config('tavomi.session_digest',?,true)", (db.digest(token),)
+            )
+            connection.execute("SELECT tavomi_logout()")
+        else:
+            connection.execute(
+                "DELETE FROM sessions WHERE digest=?", (db.digest(token),)
+            )
+    return {"ok": True}
+
+
+@app.get("/api/state")
+def current_state(request: Request):
+    with db.transaction() as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        return view(connection, person)
+
+
+def ids_in_case(body, key, case):
+    values = body.get(key, [])
+    valid = {item["id"] for item in case["transactions"]}
+    require(
+        isinstance(values, list)
+        and len(values) <= 500
+        and all(isinstance(x, str) and x in valid for x in values),
+        "Selection contains an unavailable transaction.",
+    )
+    return list(dict.fromkeys(values))
+
+
+@app.post("/api/action")
+def action(request: Request, body: dict):
+    kind = field(body, "type", 40)
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        uid, cid = person["user_id"], person["case_id"]
+        case, version = db.read_case(connection, cid, lock=True)
+        # A membership revocation can race the initial session lookup while acquiring the case lock.
+        require(
+            session(request, connection)["case_id"] == cid,
+            "Active case changed. Try again.",
+            409,
+        )
+        answers = worker.current_answers(connection, uid, cid, case)
+        if kind == "ask":
+            question = field(body, "question", 4000)
+            require(
+                not is_support_request(question),
+                "Open Take a Moment for private support.",
+            )
+            question = mask(question)
+            language = body.get("language", "en")
+            require(
+                isinstance(language, str) and language in LANGUAGES,
+                "Unsupported conversation language.",
+            )
+            selected = (
+                ids_in_case(body, "selectedIds", case)
+                if body.get("selectedIds")
+                else []
+            )
+            key = field(body, "requestId", 128)
+            fingerprint = db.digest(db.dumps([question, language, selected]))
+            seen = connection.execute(
+                "SELECT fingerprint FROM requests WHERE case_id=? AND user_id=? AND key=?",
+                (cid, uid, key),
+            ).fetchone()
+            if seen:
+                require(
+                    seen["fingerprint"] == fingerprint,
+                    "This request ID was used for another question.",
+                    409,
+                )
+                return view(connection, person, case)
+            context = db.conversation(cid, uid, version, answers)
+            answer = build_answer(
+                {**case, "answers": answers, "memory": context},
+                question,
+                language,
+                selected_ids=selected,
+            )
+            answer.update(
+                {
+                    "question": question,
+                    "language": language,
+                    "selectedIds": selected,
+                    "_revision": case.get("_evidenceRevision", 0),
+                    "rating": 0,
+                }
+            )
+            answers.append(answer)
+            db.save_history(connection, uid, cid, answers)
+            connection.execute(
+                "INSERT INTO requests(case_id,user_id,key,fingerprint) VALUES(?,?,?,?)",
+                (cid, uid, key, fingerprint),
+            )
+        elif kind in {"rate", "deleteAnswer"}:
+            answer_id = field(body, "answerId", 120)
+            entry = next((a for a in answers if a["id"] == answer_id), None)
+            if kind == "rate":
+                require(entry, "Answer not found.", 404)
+                rating = body.get("rating")
+                require(
+                    type(rating) is int and rating in (-1, 0, 1),
+                    "Choose a valid rating.",
+                )
+                entry["rating"] = rating
+            else:
+                answers = [a for a in answers if a["id"] != answer_id]
+            db.save_history(connection, uid, cid, answers)
+        elif kind == "caseName":
+            case["caseName"] = mask(field(body, "caseName", 120))
+        elif kind == "createFolder":
+            name = mask(field(body, "name", 120))
+            require(not any(ord(c) < 32 for c in name), "Invalid folder name.")
+            if not any(
+                f["name"].casefold() == name.casefold() for f in case["folders"]
+            ):
+                case["folders"].append({"id": str(uuid.uuid4()), "name": name})
+        elif kind == "moveDocuments":
+            require(
+                "folderId" in body, "Choose a destination folder or the workspace root."
+            )
+            destination = folder_id(case, body["folderId"])
+            ids = body.get("ids")
+            require(
+                isinstance(ids, list)
+                and 0 < len(ids) <= 500
+                and all(isinstance(i, str) for i in ids),
+                "Choose valid documents.",
+            )
+            selected = set(ids)
+            require(
+                selected <= {d["id"] for d in case["documents"]},
+                "Document not found in this workspace.",
+                404,
+            )
+            for doc in case["documents"]:
+                if doc["id"] in selected:
+                    doc["folderId"] = destination
+        elif kind == "pan":
+            pan = field(body, "pan", 12, True).upper()
+            require(
+                not pan or re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan),
+                "Enter a ten-character PAN.",
+            )
+            case["panMasked"] = "••••••" + pan[-4:] if pan else ""
+            case["panOwner"] = (
+                mask(field(body, "panOwner", 120, True) or "Record holder")
+                if pan
+                else ""
+            )
+            case["_panFingerprint"] = db.pan_fingerprint(pan) if pan else ""
+            worker.update_pan(case)
+        elif kind == "categorize":
+            ids = ids_in_case(body, "ids", case)
+            category = field(body, "category", 48)
+            require(
+                ids and category in LABELS,
+                "Choose transactions and a valid category.",
+            )
+            for row in case["transactions"]:
+                if row["id"] in ids:
+                    row["familyCategory"] = category
+            worker.evidence_changed(case)
+        elif kind == "demoReceipt":
+            require(
+                person["demo"] and sample_case(case),
+                "Sample receipts are available in the fictional case.",
+                403,
+            )
+            add_demo_receipt(case)
+            worker.evidence_changed(case)
+        elif kind == "saveNote":
+            note_id = field(body, "id", 100, True) or str(uuid.uuid4())
+            status = body.get("status", "open")
+            require(
+                isinstance(status, str)
+                and status.lower() in {"open", "contacted", "submitted"},
+                "Choose a valid note status.",
+            )
+            note = {
+                "id": note_id,
+                "title": mask(field(body, "title", 180)),
+                "text": mask(field(body, "text", 16000, True)),
+                "status": status.lower(),
+            }
+            case["notes"] = [n for n in case["notes"] if n["id"] != note_id] + [note]
+        elif kind == "deleteNote":
+            note_id = field(body, "id", 100)
+            case["notes"] = [n for n in case["notes"] if n["id"] != note_id]
+        else:
+            raise HTTPException(422, "Unknown case action.")
+        db.save_case(
+            connection, cid, case, ledger=kind in {"categorize", "demoReceipt"}
+        )
+        if kind in {"ask", "deleteAnswer", "categorize", "demoReceipt"}:
+            db.conversation(
+                cid,
+                uid,
+                version + 1,
+                worker.current_answers(connection, uid, cid, case),
+            )
+        return view(connection, person, case)
+
+
+@app.post("/api/voice")
+async def voice(request: Request, language: str = "en", provider: str | None = None):
+    with db.transaction() as connection:
+        session(request, connection)
+    require(language in LANGUAGES, "Unsupported conversation language.")
+    require(
+        provider is None or provider == "wispr",
+        "Tavomi uses Wispr Flow for dictation. Refresh the app before recording again.",
+        409,
+    )
+    active_provider = voice_provider()
+    require(
+        active_provider,
+        "Wispr Flow is not connected. You can type your question.",
+        503,
+    )
+    try:
+        text = await asyncio.to_thread(transcribe, await request.body(), language)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except DictationError as exc:
+        raise HTTPException(exc.status, str(exc))
+    return {"text": text, "provider": active_provider}
+
+
+def checked_format(path, ext):
+    with path.open("rb") as f:
+        header = f.read(4096)
+    valid = False
+    if ext in {".csv", ".txt"}:
+        valid = b"\0" not in header or header.startswith((b"\xff\xfe", b"\xfe\xff"))
+    elif ext in {".doc", ".xls"}:
+        valid = header.startswith(bytes.fromhex("D0CF11E0A1B11AE1"))
+    elif ext in {".docx", ".xlsx"}:
+        try:
+            with zipfile.ZipFile(path) as z:
+                entries = z.infolist()
+                valid = (
+                    "word/document.xml" if ext == ".docx" else "xl/workbook.xml"
+                ) in z.namelist()
+                valid = (
+                    valid
+                    and len(entries) <= 6000
+                    and sum(x.file_size for x in entries) <= 100 * MEGABYTE
+                )
+        except (zipfile.BadZipFile, ValueError):
+            valid = False
+    elif ext == ".pdf":
+        valid = b"%PDF-" in header[:1024]
+    elif ext == ".png":
+        valid = header.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext in {".jpg", ".jpeg"}:
+        valid = header.startswith(b"\xff\xd8\xff")
+    elif ext in {".tif", ".tiff"}:
+        valid = header.startswith((b"II*\x00", b"MM\x00*"))
+    elif ext == ".webp":
+        valid = header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+    require(
+        valid, "The file does not match its extension or is too large to unpack.", 415
+    )
+
+
+def store_upload(request, file, fictional=False, destination=None):
+    with db.transaction() as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+    require(
+        not person["demo"] or fictional,
+        "The demo accepts fictional records only. Sign in to upload family records.",
+        403,
+    )
+    name = Path((file.filename or "").replace("\\", "/")).name
+    ext = Path(name).suffix.lower()
+    require(
+        name and len(name) <= 240 and not any(ord(c) < 32 for c in name),
+        "Invalid filename.",
+    )
+    require(ext in EXTENSIONS, "Unsupported file type.", 415)
+    uid, cid = person["user_id"], person["case_id"]
+    document_id = str(uuid.uuid4())
+    key = "/".join((cid, document_id, "original" + ext))
+    final = db.file_path(key)
+    size = 0
+    sha = hashlib.sha256()
+    written = False
+    committed = False
+    with tempfile.NamedTemporaryFile(dir=db.FILES, delete=False) as temporary:
+        staging = Path(temporary.name)
+        try:
+            while chunk := file.file.read(262144):
+                size += len(chunk)
+                require(size <= MAX_FILE, "Choose a file of 20 MB or less.", 413)
+                sha.update(chunk)
+                temporary.write(chunk)
+            require(size, "This file is empty.")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            checked_format(staging, ext)
+            with db.transaction(True) as connection:
+                require(
+                    session(request, connection)["case_id"] == cid,
+                    "Active case changed. Try again.",
+                    409,
+                )
+                case, _ = db.read_case(connection, cid, lock=True)
+                destination = folder_id(case, destination)
+                require(
+                    session(request, connection)["case_id"] == cid,
+                    "Active case changed. Try again.",
+                    409,
+                )
+                existing = connection.execute(
+                    "SELECT id FROM files WHERE case_id=? AND checksum=?",
+                    (cid, sha.hexdigest()),
+                ).fetchone()
+                if existing:
+                    previous = next(
+                        d for d in case["documents"] if d["id"] == str(existing["id"])
+                    )
+                    if previous.get("folderId") != destination:
+                        location = next(
+                            (
+                                f["name"]
+                                for f in case["folders"]
+                                if f["id"] == previous.get("folderId")
+                            ),
+                            "Workspace files",
+                        )
+                        raise HTTPException(
+                            409,
+                            f"This file is already in {location}. Use Select files and Move files to move it.",
+                        )
+                    return view(connection, person, case)
+                quota = connection.execute(
+                    "SELECT COALESCE(SUM(bytes),0) AS used,COUNT(*) AS count FROM files WHERE case_id=?",
+                    (cid,),
+                ).fetchone()
+                max_docs, max_bytes = (
+                    (12, 20 * MEGABYTE) if person["demo"] else (200, 200 * MEGABYTE)
+                )
+                require(
+                    int(quota["used"]) + size <= max_bytes
+                    and quota["count"] < max_docs,
+                    "Case document limit reached.",
+                    413,
+                )
+                final.parent.mkdir(mode=0o700, parents=True, exist_ok=False)
+                os.replace(staging, final)
+                written = True
+                connection.execute(
+                    "INSERT INTO files(id,case_id,uploader,name,storage_key,checksum,bytes) VALUES(?,?,?,?,?,?,?)",
+                    (document_id, cid, uid, name, key, sha.hexdigest(), size),
+                )
+                connection.execute(
+                    "INSERT INTO jobs(file_id,status) VALUES(?,'queued')",
+                    (document_id,),
+                )
+                case["documents"].append(
+                    {
+                        "id": document_id,
+                        "name": mask(name),
+                        "kind": "Document",
+                        "status": "processing",
+                        "folderId": destination,
+                        "detail": "Reading the source document.",
+                    }
+                )
+                db.save_case(connection, cid, case)
+                result = view(connection, person, case)
+            committed = True
+            return result
+        finally:
+            staging.unlink(missing_ok=True)
+            if written and not committed:
+                final.unlink(missing_ok=True)
+
+
+@app.post("/api/upload")
+async def upload(request: Request):
+    with db.transaction() as connection:
+        session(request, connection)
+    async with request.form(max_files=1, max_fields=2) as form:
+        file = form.get("file")
+        require(isinstance(file, UploadFile), "Choose a document.")
+        return await asyncio.to_thread(
+            store_upload,
+            request,
+            file,
+            form.get("fictional") == "true",
+            form.get("folderId"),
+        )
+
+
+@app.get("/api/files/{document_id}")
+def get_file(document_id: str, request: Request):
+    with db.transaction() as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        metadata = connection.execute(
+            "SELECT data FROM cases WHERE id=?", (person["case_id"],)
+        ).fetchone()
+        require(
+            metadata
+            and any(
+                d["id"] == document_id
+                for d in json.loads(metadata["data"])["documents"]
+            ),
+            "Document not found.",
+            404,
+        )
+        if re.fullmatch(r"[0-9a-fA-F-]{36}", document_id):
+            row = connection.execute(
+                "SELECT name,storage_key FROM files WHERE id=? AND case_id=?",
+                (document_id, person["case_id"]),
+            ).fetchone()
+            if row:
+                path = db.file_path(row["storage_key"])
+                require(path.is_file(), "Original document unavailable.", 404)
+                return FileResponse(
+                    path,
+                    filename=row["name"],
+                    media_type=mimetypes.guess_type(path.name)[0]
+                    or "application/octet-stream",
+                    headers={"Content-Security-Policy": "sandbox; default-src 'none'"},
+                )
+        try:
+            if person["is_family_archive"]:
+                from .family_archive import archive_file
+
+                contents, name, content_type = archive_file(document_id)
+            elif person["demo"]:
+                contents, name, content_type = demo_file(document_id)
+            else:
+                raise HTTPException(404, "Original document unavailable.")
+        except (KeyError, ValueError, FileNotFoundError, TypeError):
+            raise HTTPException(404, "Original document unavailable.")
+        return Response(
+            contents,
+            media_type=content_type,
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''"
+                + quote(name, safe=""),
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
+        )
+
+
+@app.get("/api/files/{document_id}/preview")
+def preview_file(
+    document_id: str,
+    request: Request,
+    page: int = Query(1, ge=1, le=25000),
+    sheet: int = Query(1, ge=1, le=250),
+):
+    return preview_original(get_file(document_id, request), page, sheet, "")
+
+
+@app.post("/api/files/{document_id}/preview")
+def preview_citation(
+    document_id: str,
+    request: Request,
+    locator: str = Body(..., embed=True, max_length=350),
+    page: int = Query(1, ge=1, le=25000),
+    sheet: int = Query(1, ge=1, le=250),
+):
+    return preview_original(get_file(document_id, request), page, sheet, locator)
+
+
+@app.post("/api/cases/invite")
+def invite(request: Request):
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        require(
+            person["role"] == "owner" and not person["demo"],
+            "Only the signed-in owner may invite family members.",
+            403,
+        )
+        require(
+            not person["is_family_archive"],
+            "This fictional archive is private to its owner.",
+            403,
+        )
+        token = secrets.token_urlsafe(32)
+        connection.execute(
+            "INSERT INTO invites(digest,case_id,expires) VALUES(?,?,?)",
+            (db.digest(token), person["case_id"], int(time.time()) + 86400),
+        )
+        return {"inviteToken": token, "expiresIn": 86400}
+
+
+@app.post("/api/cases/join")
+def join(request: Request, body: dict):
+    token = field(body, "inviteToken", 130)
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        require(not person["demo"], "Sign in to join a family case.", 403)
+        if db.DSN:
+            joined = connection.execute(
+                "SELECT tavomi_redeem(?) AS ok", (db.digest(token),)
+            ).fetchone()
+            require(joined["ok"], "Invitation unavailable.", 404)
+            return view(connection, session(request, connection))
+        row = connection.execute(
+            """DELETE FROM invites WHERE digest=? AND expires>?
+            AND NOT EXISTS (SELECT 1 FROM family_archive f WHERE f.case_id=invites.case_id)
+            RETURNING case_id""",
+            (db.digest(token), int(time.time())),
+        ).fetchone()
+        require(row, "Invitation unavailable.", 404)
+        cid = str(row["case_id"])
+        db.read_case(connection, cid, lock=True)
+        connection.execute(
+            "INSERT INTO members(case_id,user_id,role) VALUES(?,?,'member') ON CONFLICT DO NOTHING",
+            (cid, person["user_id"]),
+        )
+        connection.execute(
+            "UPDATE sessions SET case_id=? WHERE digest=?",
+            (cid, db.digest(request.headers["Authorization"][7:])),
+        )
+        return view(connection, session(request, connection))
+
+
+@app.get("/api/cases")
+def list_cases(request: Request):
+    with db.transaction() as connection:
+        session(request, connection)
+        if db.DSN:
+            return [
+                dict(r) | {"id": str(r["id"])}
+                for r in connection.execute(
+                    "SELECT * FROM tavomi_case_list(?)", (SAMPLE_STATEMENT,)
+                ).fetchall()
+            ]
+        rows = connection.execute(
+            """SELECT m.case_id,m.role,c.data,f.case_id IS NOT NULL AS is_family_archive
+            FROM sessions s JOIN members m ON m.user_id=s.user_id JOIN cases c ON c.id=m.case_id
+            LEFT JOIN family_archive f ON f.case_id=c.id WHERE s.digest=?
+            AND (f.case_id IS NULL OR (f.owner_id=s.user_id AND m.role='owner' AND s.archive_verified=1))""",
+            (db.digest(request.headers["Authorization"][7:]),),
+        ).fetchall()
+        result = []
+        for row in rows:
+            metadata = json.loads(row["data"])
+            result.append(
+                {
+                    "id": str(row["case_id"]),
+                    "name": metadata["caseName"],
+                    "role": row["role"],
+                    "isSampleCase": sample_case(metadata),
+                    "isFamilyArchive": bool(row["is_family_archive"]),
+                }
+            )
+        return result
+
+
+@app.post("/api/cases/create")
+def create_case(request: Request, body: dict):
+    name = mask(field(body, "name", 120))
+    require(not any(ord(c) < 32 for c in name), "Invalid workspace name.")
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        uid = person["user_id"]
+        if "requestId" in body:
+            try:
+                request_id = uuid.UUID(field(body, "requestId", 40))
+            except ValueError:
+                raise HTTPException(422, "Invalid creation request ID.")
+            cid = str(uuid.uuid5(uuid.UUID(uid), "new-workspace/" + str(request_id)))
+        else:
+            cid = str(uuid.uuid4())
+        case = db.initial_case(
+            name, {"isDemo": bool(person["demo"]), "isSampleCase": False}
+        )
+        if db.DSN:
+            created = connection.execute(
+                "SELECT tavomi_create_case(?,?) AS ok", (cid, db.case_metadata(case))
+            ).fetchone()
+            require(created["ok"], "Workspace unavailable.", 404)
+        else:
+            db.new_case(connection, uid, case, cid)
+            connection.execute(
+                "UPDATE sessions SET case_id=? WHERE digest=?",
+                (cid, db.digest(request.headers["Authorization"][7:])),
+            )
+        return view(connection, session(request, connection))
+
+
+@app.post("/api/cases/select")
+def select_case(request: Request, body: dict):
+    with db.transaction(True) as connection:
+        session(request, connection)
+        try:
+            cid = str(uuid.UUID(field(body, "caseId", 40)))
+        except ValueError:
+            raise HTTPException(422, "Invalid case.")
+        if db.DSN:
+            changed = connection.execute(
+                "SELECT tavomi_select(?) AS ok", (cid,)
+            ).fetchone()
+            require(changed["ok"], "Case unavailable.", 404)
+            return view(connection, session(request, connection))
+        require(
+            connection.execute(
+                """SELECT 1 FROM members m JOIN sessions s ON s.user_id=m.user_id
+                LEFT JOIN family_archive f ON f.case_id=m.case_id WHERE m.case_id=? AND s.digest=?
+                AND (f.case_id IS NULL OR (f.owner_id=s.user_id AND m.role='owner' AND s.archive_verified=1))""",
+                (cid, db.digest(request.headers["Authorization"][7:])),
+            ).fetchone(),
+            "Case unavailable.",
+            404,
+        )
+        connection.execute(
+            "UPDATE sessions SET case_id=? WHERE digest=?",
+            (cid, db.digest(request.headers["Authorization"][7:])),
+        )
+        return view(connection, session(request, connection))
+
+
+@app.delete("/api/cases/members/{user_id}")
+def revoke_member(user_id: str, request: Request):
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        require(
+            person["role"] == "owner", "Only the case owner may revoke access.", 403
+        )
+        db.read_case(connection, person["case_id"], lock=True)
+        try:
+            member = str(uuid.UUID(user_id))
+        except ValueError:
+            raise HTTPException(422, "Invalid member.")
+        if db.DSN:
+            changed = connection.execute(
+                "SELECT tavomi_revoke(?) AS ok", (member,)
+            ).fetchone()
+            require(changed["ok"], "Member not found.", 404)
+            return {"ok": True}
+        changed = connection.execute(
+            "DELETE FROM members WHERE user_id=? AND case_id=? AND role='member'",
+            (member, person["case_id"]),
+        )
+        require(changed.rowcount, "Member not found.", 404)
+        return {"ok": True}
+
+
+web = Path(os.environ.get("TAVOMI_WEB_DIR", db.BASE / "dist"))
+if web.is_dir() and (web / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=web, html=True), name="web")

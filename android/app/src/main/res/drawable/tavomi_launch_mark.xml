@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="256" android:viewportHeight="256">
+    <!-- A 72dp tile inside the platform splash icon's transparent canvas. -->
+    <group android:translateX="96" android:translateY="96">
+        <path android:fillColor="#5245D6"
+            android:pathData="M15,0h34a15,15 0,0 1,15 15v34a15,15 0,0 1,-15 15H15A15,15 0,0 1,0 49V15A15,15 0,0 1,15 0Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M14,17.5h33v8H35v24h-9v-24H14z M45.5,41a4.25,4.25 0,1 1,0 8.5a4.25,4.25 0,1 1,0 -8.5z"/>
+    </group>
+</vector>

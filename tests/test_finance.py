@@ -1,0 +1,90 @@
+import unittest
+
+from server.finance import build_answer, reconcile, seed_case
+from server.ingest import infer
+
+
+class EvidenceTotalsTest(unittest.TestCase):
+    def test_missing_jeweller_receipt_resolves_after_matching_repair_record(self):
+        from server.finance import add_demo_receipt
+
+        case = seed_case()
+        requests = [
+            ("en", "Which jeweller payment still needs a receipt?"),
+            ("ta", "நகைக்கடையில் எந்த ரசீது இல்லை?"),
+            ("hi", "जौहरी की कौन सी रसीद गायब है?"),
+        ]
+        for lang, question in requests:
+            clue = build_answer(case, question, lang, use_model=False)["sections"][0]
+            self.assertEqual(len(clue["transactionIds"]), 1)
+            self.assertIn("2026-07-05", clue["text"])
+            self.assertIn("₹2,000", clue["text"])
+        add_demo_receipt(case)
+        resolved = build_answer(case, requests[0][1], use_model=False)["sections"][0]
+        self.assertEqual(resolved["transactionIds"], [])
+        self.assertIn("already have supporting records", resolved["text"])
+
+    def test_question_about_sbi_documents_starts_a_new_topic(self):
+        case = seed_case()
+        case["answers"] = [
+            build_answer(
+                case, "Combined total for jewellers and gold scheme", use_model=False
+            )
+        ]
+        result = build_answer(
+            case, "Which documents should I take to the SBI bank?", use_model=False
+        )
+        self.assertEqual([s["topic"] for s in result["sections"]], ["guide"])
+        self.assertTrue(
+            result["sections"][0]["sourceUrl"].startswith("https://sbi.bank.in/")
+        )
+
+    def test_combined_total_counts_overlapping_entries_once(self):
+        case = seed_case()
+        result = build_answer(
+            case, "Combined total for jewellers and gold scheme", use_model=False
+        )
+        group = result["sections"][-1]
+        self.assertEqual(group["topic"], "combined")
+        self.assertEqual(group["totalPaise"], 600000)
+        self.assertEqual(len(group["countedIds"]), 3)
+
+    def test_documented_dividends_require_linked_evidence(self):
+        case = seed_case()
+
+        def confirmed():
+            return build_answer(case, "Show documented dividends", use_model=False)[
+                "sections"
+            ][0]
+
+        self.assertEqual(confirmed()["creditPaise"], 0)
+        payment = next(t for t in case["transactions"] if t["direction"] == "credit")
+        case["documents"].append(
+            {
+                "id": "dividend-advice",
+                "name": "Fictional dividend advice",
+                "lines": [
+                    {
+                        "reference": payment["reference"],
+                        "amountPaise": payment["amountPaise"],
+                        "date": payment["date"],
+                        "category": infer("Dividend advice"),
+                        "locator": "Page 1",
+                    }
+                ],
+            }
+        )
+        reconcile(case)
+        self.assertEqual(confirmed()["creditPaise"], 86000)
+        self.assertEqual(confirmed()["countedIds"], [payment["id"]])
+
+    def test_spending_excludes_own_account_transfer(self):
+        case = seed_case()
+        personal = next(t for t in case["transactions"] if t["name"] == "R. Kumar")
+        personal["category"] = infer("Self-transfer")
+        expense = build_answer(case, "Show my spending", use_model=False)["sections"][0]
+        all_rows = build_answer(case, "Show all transactions", use_model=False)[
+            "sections"
+        ][0]
+        self.assertNotIn(personal["id"], expense["countedIds"])
+        self.assertIn(personal["id"], all_rows["countedIds"])

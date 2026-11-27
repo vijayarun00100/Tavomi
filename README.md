@@ -1,0 +1,103 @@
+# Tavomi
+
+Tavomi is a voice-first financial records workspace for families in India. Speak or type in Tamil, Hindi or English, trace a finding to the underlying statement or receipt, and prepare a visit note. The Android and iOS apps use bare React Native and JavaScript. The browser client shares their screens with React Native Web.
+
+## Run the full app
+
+From this directory, with Docker Desktop or Docker Engine and Compose running:
+
+```sh
+docker compose up --build -d
+```
+
+Open [the case workspace](http://localhost:8765). The first build downloads dependencies. The web interface, FastAPI, extraction worker, PostgreSQL and Redis start with no external developer credentials. Set `TAVOMI_PORT` to choose a different host port. Start with **Continue with Google** for a family account, or **Explore demo** for a guest session with fictional files. The workspace picker lets you choose an existing workspace or create a named, empty one. Open the labelled fictional sample to follow the walkthrough below.
+
+For dictation without a developer key, choose **Use Wispr Flow**. Tavomi focuses the question field. Start the installed Flow desktop app with your dictation shortcut, use the Wispr Flow keyboard on iPhone, or tap the Flow bubble on Android. Review the inserted words and choose **Send**. You can also type directly. [Wispr Flow setup and controls](https://docs.wisprflow.ai/articles/6409258247-flow-bubble-requirements)
+
+Try **“Which jeweller payment still needs a receipt?”** Tavomi points to the ₹2,000 July payment. Go to **Documents → Add July demo receipt**, then open the saved answer to see it update. Ask **“Show the jeweller payments breakdown”**. The three payments total ₹6,000. The receipts establish ₹4,000 in scheme instalments and ₹2,000 for a repair. The scheme's current balance remains open. To see several topics at once, ask **“Show gold chit, debt and recurring payments”**. Change language from the question field, or play a saved answer aloud. Choose **Tour** on the phone or **Take a tour** on desktop. The walkthrough opens Overview, Documents, Transactions, Saved answers and Visit notes and highlights one working control per page. Skip returns to the page where you started.
+
+## Run the bare native apps
+
+Install Node and the native toolchain required by the versions in `package.json`, plus Xcode/CocoaPods for iOS or the Android SDK for Android. Keep the API running. From this directory:
+
+```sh
+npm ci
+npm start
+```
+
+In a second terminal:
+
+```sh
+# iOS, after installing the project's Ruby bundle
+cd ios
+bundle exec pod install
+cd ..
+npm run ios
+
+# Android, with an emulator running or a device connected
+npm run android
+```
+
+Both Debug and Release builds on the iOS Simulator use the Mac’s local API at `http://127.0.0.1:8765` by default. Set `TAVOMI_API_URL` in Xcode to use another server. Android debug builds use `http://10.0.2.2:8765` on the emulator. Use `adb reverse tcp:8765 tcp:8765` and a localhost build configuration for a USB-connected Android phone. For an iPhone or an Android release build, configure `TAVOMI_API_URL` with a reachable HTTPS API. Chrome can open the same workspace directly. No Expo services are required.
+
+### Google client setup for these builds
+
+Fresh Android clones use a local debug signing key. Run `./gradlew signingReport` from `android/` to find your build’s SHA-1 for Google sign-in.
+
+Register the web client’s authorized JavaScript origins for your deployment and local preview. The local Docker URL is `http://localhost:8765`; Vite uses `http://localhost:5173`. Add the origins you actually use in Google Cloud. Configure `GOOGLE_WEB_CLIENT_ID` in the server environment. Web sign-in verifies Google ID tokens using the public client ID. [Google web setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+
+The Android OAuth client for the demo is `1023254695845-dclqb2mchp3jck32svrcak3vtf3v84u3.apps.googleusercontent.com`. Google identifies the app by its package `com.tavomi` and signing certificate. The demo APK’s SHA-1 is `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`. The native SDK uses the web client ID to request an ID token for Tavomi’s API. When distributing with another certificate, register that certificate’s SHA-1 as well. [Google Android client authentication](https://developers.google.com/android/guides/client-auth)
+
+The iOS Debug and Release configurations use `1023254695845-m9akht1d5ukb0nbeg4dc26u0qbdu4so3.apps.googleusercontent.com` for bundle ID `com.tavomi`. Xcode puts this client ID and its reversed callback scheme in the built app. To use a different Google project, update both `TAVOMI_GOOGLE_IOS_CLIENT_ID` and `TAVOMI_GOOGLE_REVERSED_CLIENT_ID`. [Google iOS setup](https://developers.google.com/identity/sign-in/ios/start-integrating)
+
+## Work on the browser and API locally
+
+With a current Python installation and the OCR system packages available, a local development run can use SQLite and in-process conversation context. The Compose configuration exercises PostgreSQL, Redis and the dedicated worker.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r server/requirements.txt
+.venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8765
+```
+
+Run `npm ci` and `npm run dev` in a second terminal. Vite proxies API traffic to port 8765. Docker includes Tesseract English, Hindi and Tamil data for OCR, and antiword for legacy Word files. The worker extracts CSV, XLS/XLSX, DOC/DOCX, text PDFs, scans and receipt photos. Documents with ambiguous amounts, dates or unsupported layouts stay visible for review.
+
+## Workspaces and documents
+
+Use **Switch workspace** in the case header or the mobile More menu to return to the chooser. In Documents, choose **New folder**, or use **Select files → Move files** to move existing records. Uploading while a folder is open adds the file there. Selecting a document opens its reader inside Tavomi. PDFs and photos have a visual preview, spreadsheets have numbered rows, and Word documents have readable text. Finding references can open the relevant part of the document.
+
+## Providers and private materials
+
+| Setting | Purpose |
+| --- | --- |
+| `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_CLIENT_IDS` | Google web/server client and allowed audiences. Register native clients for the package/bundle identifier, and configure the iOS client ID and reversed client ID build settings. The backend verifies the token and maps it to a permanent Tavomi UUID. |
+| `WISPR_API_KEY` | Server-side key for Wispr Flow, Tavomi’s sole dictation provider. Add an approved key to the local `.env` and run `docker compose up -d api` to enable the in-app recorder. [Wispr API access](https://api-docs.wisprflow.ai/quickstart) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured multilingual topic interpretation. The local interpreter handles supported financial requests without a key. Evidence, amounts and badges are calculated from the case records. |
+| `DATABASE_URL`, `REDIS_URL`, `TAVOMI_FILES_DIR` | Persistent database, short-term case memory and private file root. Compose connects them automatically. The request API and worker require the same upload volume. |
+| `TAVOMI_DB_PASSWORD`, `TAVOMI_API_DB_PASSWORD`, `TAVOMI_WORKER_DB_PASSWORD` | Separate PostgreSQL credentials for the migration owner, case API and extraction worker. The one-time migration service sets up role permissions and row-level security. Use deployment-specific values outside the local demo. |
+| `TAVOMI_RECORDINGS_MANIFEST` | Permissioned clinician recordings. With Compose, place the file at `private/resources/recordings.json`. Each entry needs `name`, `clinician`, `language` (en, ta or hi), `seconds`, an HTTPS audio `url`, `transcript` and a `permission` record. Obtain permission for the specific audio. The player shows availability per language. |
+| `TAVOMI_DIRECTORY` | Optional sourced bank/merchant payment identifiers. With Compose, use `private/resources/directory.json`. An entry includes `identifier`, `name`, `source` (official HTTPS URL) and `reviewed` (ISO date). A verified account requires `verified: true`, a current `validUntil` date and a source that explicitly ties the exact identifier to its holder. |
+ 
+Keep keys in environment configuration and private material in the ignored private folder. For a hosted deployment use HTTPS, managed secrets, private backed-up volumes and a separate database password. The default Compose port binds to loopback. Do not publish uploaded files, demo session tokens, signing credentials or native signing keys.
+
+Spoken answers use the device’s text-to-speech voice.
+
+When a CSV or Excel statement has an explicit opening balance, closing balance and a clear set of transactions, Tavomi checks the arithmetic. A mismatch appears in Documents with the expected amount, the reported amount and their source rows.
+
+## Project map
+
+- `src/` contains shared screens, platform adapters and the state hook. `SafeAreaProvider` wraps the navigation tree. Voice indicators are driven by listening events and honour reduced motion.
+- `ios/` and `android/` contain the native projects.
+- `server/` contains the protected API, ingestion worker, evidence engine, family case storage and provider adapters.
+- `shared/` contains the support directory used when the language model is unavailable.
+- [Product brief](docs/product-brief.md) and [architecture](docs/architecture.md) describe the family flow and implementation decisions.
+- [Acceptance tests](tests/README.md) cover the fictional case, document imports and account isolation. Use `npm run build` to build the browser bundle.
+- The [phone overview](docs/screenshots/phone.png) shows a new family workspace. The [desktop overview](docs/screenshots/desktop.png) shows fictional statements, payments and receipts. The [guided tour](docs/screenshots/case-tour.png) highlights the document upload control.
+- The [Tavomi app icon](brand/tavomi-icon.png) pairs a white T and a dot on violet. The [vector master](brand/tavomi-icon.svg) defines the mark for the app header, launcher and browser tab.
+- With embedded Wispr dictation enabled, tap the microphone to record. The bars follow your voice. Choose **×** to discard or **✓** to transcribe with Wispr Flow, then review the text before sending. [Question editor](docs/screenshots/question-input.png) · [Recording meter in motion](docs/screenshots/recording-meter.gif)
+
+## External guidance
+
+The app links to [CDSL](https://www.cdslindia.com/DP/Services.html) for inherited demat securities, [LIC](https://licindia.in/web/guest/help-us-to-serve-you-better) for policy servicing and [Bima Bharosa](https://bimabharosa.irdai.gov.in/Home/FAQ) for insurance grievances. Legal assistance links to [NALSA](https://nalsa.gov.in/legal-aid/). Users can review the source and the relevant provider's requirements before filing. Tavomi prepares a note for the family to review and share.
+
+For an SBI account or a deceased taxpayer, the app can open the institution’s own instructions. [SBI deceased settlement](https://sbi.bank.in/web/personal-banking/information-services/deceased-settlement) · [Income Tax Department legal-heir registration](https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/register-legal-heir/legal-heir-UM)

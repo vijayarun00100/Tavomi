@@ -1,0 +1,87 @@
+x-backend: &backend
+  image: tavomi-local
+  build:
+    context: .
+    dockerfile: server/Dockerfile
+  environment: &environment
+    PGHOST: postgres
+    PGDATABASE: tavomi
+    REDIS_URL: redis://redis:6379/0
+    TAVOMI_FILES_DIR: /data/uploads
+    TAVOMI_INLINE_WORKER: "0"
+    TAVOMI_RECORDINGS_MANIFEST: /resources/recordings.json
+    TAVOMI_DIRECTORY: /resources/directory.json
+  volumes:
+    - originals:/data/uploads
+    - ./private/resources:/resources:ro
+  depends_on:
+    postgres:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  migrate:
+    image: tavomi-local
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    command: ["python", "-m", "server.db"]
+    environment:
+      DATABASE_URL: "dbname=tavomi host=postgres user=tavomi"
+      PGPASSWORD: ${TAVOMI_DB_PASSWORD:-local_demo_only}
+      TAVOMI_API_DB_PASSWORD: ${TAVOMI_API_DB_PASSWORD:-local_api_only}
+      TAVOMI_WORKER_DB_PASSWORD: ${TAVOMI_WORKER_DB_PASSWORD:-local_worker_only}
+    depends_on:
+      postgres:
+        condition: service_healthy
+  api:
+    <<: *backend
+    environment:
+      <<: *environment
+      DATABASE_URL: "dbname=tavomi host=postgres user=tavomi_api"
+      PGPASSWORD: ${TAVOMI_API_DB_PASSWORD:-local_api_only}
+      GOOGLE_WEB_CLIENT_ID: ${GOOGLE_WEB_CLIENT_ID:-}
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      WISPR_API_KEY: ${WISPR_API_KEY:-}
+    ports:
+      - "127.0.0.1:${TAVOMI_PORT:-8765}:8765"
+  worker:
+    <<: *backend
+    environment:
+      <<: *environment
+      DATABASE_URL: "dbname=tavomi host=postgres user=tavomi_worker"
+      PGPASSWORD: ${TAVOMI_WORKER_DB_PASSWORD:-local_worker_only}
+    command: ["python", "-m", "server.worker"]
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tavomi
+      POSTGRES_DB: tavomi
+      POSTGRES_PASSWORD: ${TAVOMI_DB_PASSWORD:-local_demo_only}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U tavomi"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--save","","--appendonly","no"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  originals:
+  database:

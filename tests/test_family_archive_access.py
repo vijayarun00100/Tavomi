@@ -46,7 +46,7 @@ class FamilyArchiveAccessTest(unittest.TestCase):
                     "GOOGLE_CLIENT_IDS": "archive-test",
                     "GOOGLE_WEB_CLIENT_ID": "",
                     "GOOGLE_CLIENT_ID": "",
-                    "GROQ_API_KEY": "",
+                    "AI_PROVIDER": "local",
                     "TAVOMI_RECORDINGS_MANIFEST": "",
                     "TAVOMI_DIRECTORY": "",
                 },

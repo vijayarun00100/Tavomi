@@ -93,7 +93,7 @@ class AcceptanceTest(unittest.TestCase):
                     "GOOGLE_CLIENT_IDS": "qa-client",
                     "GOOGLE_CLIENT_ID": "",
                     "GOOGLE_WEB_CLIENT_ID": "",
-                    "GROQ_API_KEY": "",
+                    "AI_PROVIDER": "local",
                     "WISPR_API_KEY": "",
                     "TAVOMI_RECORDINGS_MANIFEST": "",
                     "TAVOMI_DIRECTORY": "",

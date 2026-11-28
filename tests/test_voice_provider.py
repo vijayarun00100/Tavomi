@@ -49,6 +49,7 @@ class VoiceProviderTest(unittest.TestCase):
                 {
                     "TAVOMI_INLINE_WORKER": "0",
                     "WISPR_API_KEY": "fictional-wispr",
+                    "AI_PROVIDER": "groq",
                     "GROQ_API_KEY": "fictional-text",
                     "SARVAM_API_KEY": "fictional-alternate",
                     "TAVOMI_VOICE_PROVIDER": "groq",

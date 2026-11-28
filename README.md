@@ -72,7 +72,9 @@ Use **Switch workspace** in the case header or the mobile More menu to return to
 | --- | --- |
 | `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_CLIENT_IDS` | Google web/server client and allowed audiences. Register native clients for the package/bundle identifier, and configure the iOS client ID and reversed client ID build settings. The backend verifies the token and maps it to a permanent Tavomi UUID. |
 | `WISPR_API_KEY` | Server-side key for Wispr Flow, Tavomi’s sole dictation provider. Add an approved key to the local `.env` and run `docker compose up -d api` to enable the in-app recorder. [Wispr API access](https://api-docs.wisprflow.ai/quickstart) |
-| `GROQ_API_KEY`, `GROQ_MODEL` | Optional structured multilingual topic interpretation. The local interpreter handles supported financial requests without a key. Evidence, amounts and badges are calculated from the case records. |
+| `AI_PROVIDER` | Optional question interpreter. Use `gloo`, `groq`, or `local`. When blank, Tavomi selects an available key and prefers Groq if both keys are set. The local interpreter handles supported questions when no provider is configured or the selected provider is unavailable. |
+| `GLOO_API_KEY`, `GLOO_MODEL` | Gloo AI Studio key and optional model override. The default is `gloo-openai-gpt-6-luna`. [Gloo API keys](https://studio.ai.gloo.com/api-keys) · [Direct Responses](https://docs.gloo.com/api-guides/direct-responses) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Groq key and optional model override. The default is `openai/gpt-oss-20b`. [Groq API keys](https://console.groq.com/keys) |
 | `DATABASE_URL`, `REDIS_URL`, `TAVOMI_FILES_DIR` | Persistent database, short-term case memory and private file root. Compose connects them automatically. The request API and worker require the same upload volume. |
 | `TAVOMI_DB_PASSWORD`, `TAVOMI_API_DB_PASSWORD`, `TAVOMI_WORKER_DB_PASSWORD` | Separate PostgreSQL credentials for the migration owner, case API and extraction worker. The one-time migration service sets up role permissions and row-level security. Use deployment-specific values outside the local demo. |
 | `TAVOMI_RECORDINGS_MANIFEST` | Permissioned clinician recordings. With Compose, place the file at `private/resources/recordings.json`. Each entry needs `name`, `clinician`, `language` (en, ta or hi), `seconds`, an HTTPS audio `url`, `transcript` and a `permission` record. Obtain permission for the specific audio. The player shows availability per language. |
@@ -81,6 +83,8 @@ Use **Switch workspace** in the case header or the mobile More menu to return to
 Keep keys in environment configuration and private material in the ignored private folder. For a hosted deployment use HTTPS, managed secrets, private backed-up volumes and a separate database password. The default Compose port binds to loopback. Do not publish uploaded files, demo session tokens, signing credentials or native signing keys.
 
 Spoken answers use the device’s text-to-speech voice.
+
+Copy `.env.example` to `.env` to configure a provider, then run `docker compose up -d` to apply the settings. Tavomi sends masked question text and topic context for interpretation. Evidence, amounts and badges come from the case records.
 
 When a CSV or Excel statement has an explicit opening balance, closing balance and a clear set of transactions, Tavomi checks the arithmetic. A mismatch appears in Documents with the expected amount, the reported amount and their source rows.
 

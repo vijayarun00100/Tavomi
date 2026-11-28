@@ -22,7 +22,7 @@ The backend allocates each document a UUID and stores the original at `<upload-r
 
 1. A family member signs in and uploads a document to a case. The API checks their session and case permissions, saves the original and schedules extraction. The worker reads from the same private folder and writes transactions and page, row or paragraph references to PostgreSQL.
 2. The user dictates with Wispr Flow or types into the same editable field. Embedded recording depends on approved Wispr API access. Installed Flow can also dictate into a focused field. Use platform speech synthesis for spoken answers. [Wispr API access](https://api-docs.wisprflow.ai/quickstart)
-3. FastAPI validates the user's requested topics and filters. Groq receives redacted context. PostgreSQL supplies the authorised evidence and exact amounts in paise for the answer, badges and charts.
+3. FastAPI validates the user's requested topics and filters. The configured Groq or Gloo provider receives redacted context for topic interpretation, with local interpretation available as a fallback. PostgreSQL supplies the authorised evidence and exact amounts in paise for the answer, badges and charts.
 4. Masked financial answers and feedback persist in PostgreSQL. Redis holds working context scoped to the user and case. Ten completed exchanges form one summary and ten summaries form a higher-level summary. The original evidence stays accessible. Private support activity stays outside the financial history.
 
 ## Acceptance checks for these decisions

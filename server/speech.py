@@ -6,7 +6,7 @@ import re
 
 import requests
 
-from .services import mask
+from .services import LANGUAGES, mask
 
 TIMEOUT = (3, 20)  # connect, then read
 # A short first part starts playing sooner; the rest is fetched while it plays.
@@ -58,6 +58,8 @@ def spoken_parts(answer):
 def speech_body(name, model, text, language):
     """The OpenAI-style speech request, plus what a provider adds to it."""
     voice = os.getenv(f"{name.upper()}_VOICE", "").strip()
+    if name == "thevoice" and language in LANGUAGES:
+        voice = os.getenv(f"THEVOICE_VOICE_{language.upper()}", "").strip() or voice
     body = {"model": model, "input": text, "voice": voice or "auto", "response_format": "mp3"}
     if name == "thevoice":
         # num_step 16 is about twice as fast as the default.

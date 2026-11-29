@@ -42,6 +42,9 @@ class SpeechTest(unittest.TestCase):
                     "THEVOICE_API_KEY": "fictional-speech",
                     "THEVOICE_MODEL": "",
                     "THEVOICE_VOICE": "",
+                    "THEVOICE_VOICE_EN": "",
+                    "THEVOICE_VOICE_TA": "",
+                    "THEVOICE_VOICE_HI": "",
                 },
             )
         )
@@ -57,11 +60,11 @@ class SpeechTest(unittest.TestCase):
         token = self.client.post("/api/session/demo").json()["token"]
         return {"Authorization": "Bearer " + token}
 
-    def ask(self, question):
+    def ask(self, question, language="en"):
         reply = self.client.post(
             "/api/action",
             headers=self.headers,
-            json={"type": "ask", "requestId": str(uuid4()), "question": question},
+            json={"type": "ask", "requestId": str(uuid4()), "question": question, "language": language},
         ).json()
         return next(a for a in reply["answers"] if a["id"] == reply["answerId"])
 
@@ -96,6 +99,19 @@ class SpeechTest(unittest.TestCase):
                 self.assertIsNone(self.client.get("/api/features").json()["speechProvider"])
                 self.assertEqual(self.read().status_code, 503)
         self.provider.assert_not_called()
+
+    def test_saved_voice_overrides_and_fallback_follow_the_answer_language(self):
+        for language in ("en", "ta", "hi"):
+            override = f"THEVOICE_VOICE_{language.upper()}"
+            self.answer = self.ask("Which payment needs a receipt?", language)
+            for setting, expected in ((f"saved-{language}", f"saved-{language}"), (" ", "saved-default")):
+                with self.subTest(language=language, setting=setting), patch.dict(
+                    os.environ, {"THEVOICE_VOICE": "saved-default", override: setting}
+                ):
+                    self.assertEqual(self.read().status_code, 200)
+                    body = self.provider.call_args.kwargs["json"]
+                    self.assertEqual((body["language"], body["voice"]), (language, expected))
+                    self.assertNotIn("seed", body)
 
     def test_only_the_callers_own_answer_can_be_read(self):
         self.assertEqual(self.read(self.guest()).status_code, 404)

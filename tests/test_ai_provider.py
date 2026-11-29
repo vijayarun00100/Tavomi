@@ -107,6 +107,27 @@ class AIProviderTest(unittest.TestCase):
             self.assertEqual(services.plan_topics("Gold?", ["gold"]), [])
             send.assert_not_called()
 
+    def test_planned_headings_never_use_the_model_wording(self):
+        os.environ["GROQ_API_KEY"] = "fictional-groq"
+        planned = json.dumps(
+            {
+                "topics": [
+                    {"key": "gold", "heading": "paisa"},
+                    {"key": "recurring", "heading": "har mahine"},
+                ]
+            }
+        )
+        reply = {"choices": [{"message": {"content": planned}}]}
+        with patch("server.services.post_json", return_value=reply) as send:
+            answer = build_answer(
+                seed_case(), "Appa ne gold scheme ka paisa har mahine diya kya?"
+            )
+        send.assert_called_once()
+        self.assertEqual(
+            [s["title"] for s in answer["sections"]],
+            ["Gold scheme", "Recurring payments"],
+        )
+
     def test_unavailable_provider_uses_the_local_finance_answer(self):
         question = "Show the jeweller payments breakdown"
         expected = build_answer(seed_case(), question, use_model=False)

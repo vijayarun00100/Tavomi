@@ -12,7 +12,13 @@ TOPICS = OrderedDict(
                 r"gold(?:\s+(?:chit|scheme|savings|instalments?))?|chit(?:\s+fund)?|தங்க(?:ம்|ச்)?|நகைச்சீட்டு|சீட்டு|सोना|सोने|गोल्ड|चिट",
             ),
         ),
-        ("debt", ("Debt", r"debt|loans?|\bEMIs?\b|கடன்|கடனை|லோன்|कर्ज|ऋण|लोन|क़र्ज़")),
+        (
+            "debt",
+            (
+                "Debt",
+                r"debt|loans?|\bEMIs?\b|\bowe[sd]?\b|\bowing\b|borrow(?:ed|ing)?|kadan|karz|கடன்|கடனை|லோன்|कर्ज|ऋण|लोन|क़र्ज़",
+            ),
+        ),
         (
             "recurring",
             (

@@ -17,6 +17,8 @@ demo_file = fixtures.demo_file
 NOTED_ROWS = 3
 # The sample receipts a guest can add, by their position in fixtures.RECEIPTS.
 DEMO_RECEIPTS = {"july": 2, "mismatch": 3}
+# Someone with no particular question yet gets an overview instead of a search.
+UNSURE_WHERE_TO_START = r"(?:don[’']?t|do not) know where to start|not sure where to start|where (?:do|should) I (?:start|begin)|enga start|enga arambikka|எங்கே தொடங்க|எங்கிருந்து ஆரம்பிக்க|कहाँ से शुरू|कहां से शुरू"
 __all__ = [
     "DEMO_RECEIPTS",
     "add_demo_receipt",
@@ -296,7 +298,8 @@ def ordered_topics(q):
         m = re.search(pattern, q, re.IGNORECASE)
         if m:
             heading = m[0].strip()
-            if len(heading) < 3 or heading.casefold() == "div":
+            verbs = ("div", "owe", "owed", "owes", "owing", "borrow", "borrowed")
+            if len(heading) < 3 or heading.casefold() in verbs:
                 heading = title
             hits.append((m.start(), key, heading[:1].upper() + heading[1:]))
     return [(k, h) for _, k, h in sorted(hits)]
@@ -635,6 +638,71 @@ def next_evidence_section(matches, key, heading, lang):
     }
 
 
+def dividend_note(lang):
+    return local_text(
+        lang,
+        "This includes a possible dividend. A dividend advice or holdings statement would confirm the lead.",
+        "இது ஈவுத்தொகையாக இருக்கலாம். நிறுவனத்தின் பதிவைச் சரிபாருங்கள்.",
+        "यह संभावित लाभांश है। कंपनी की सूचना से इसकी पुष्टि करें।",
+    )
+
+
+def overview_section(topic, title, rows, lang, notes):
+    paid = sum(t["amountPaise"] for t in rows if t["direction"] == "debit")
+    received = sum(t["amountPaise"] for t in rows if t["direction"] == "credit")
+    total = paid - received if paid else received
+    ids = [t["id"] for t in rows]
+    return {
+        "topic": topic,
+        "title": title,
+        "text": " ".join([format_result(lang, rows, total, "clues"), *notes]),
+        "transactionIds": ids,
+        "countedIds": ids,
+        "totalPaise": total,
+        "debitPaise": paid,
+        "creditPaise": received,
+    }
+
+
+def starting_sections(rows, lang):
+    """Offer three places to begin: the first open payment, regular ones and money in."""
+    repeating = repeated(rows)
+    regular = [t for t in rows if t["id"] in repeating]
+    received = [t for t in rows if t["direction"] == "credit"]
+    possible_dividend = any(
+        "dividend" in b["label"] for t in received for b in t.get("badges", [])
+    )
+    return [
+        next_evidence_section(rows, "all", "Start here", lang),
+        overview_section(
+            "recurring",
+            "Regular payments",
+            regular,
+            lang,
+            recipient_summary(regular, lang),
+        ),
+        overview_section(
+            "all",
+            "Money received",
+            received,
+            lang,
+            [dividend_note(lang)] if possible_dividend else [],
+        ),
+    ]
+
+
+def new_answer(question, lang, summary, sections):
+    return {
+        "id": str(uuid4()),
+        "question": question,
+        "language": lang,
+        "summary": summary,
+        "sections": sections,
+        "rating": 0,
+        "createdAt": datetime.now(UTC).isoformat(),
+    }
+
+
 def build_answer(state, question, language="en", selected_ids=None, use_model=True):
     q = mask(question).strip()[:2000]
     lang = language if language in ("en", "ta", "hi") else "en"
@@ -645,6 +713,18 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     )
     previous = [s for s in last.get("sections", []) if s.get("topic") in TOPICS]
     topics = ordered_topics(q)
+    if (
+        re.search(UNSURE_WHERE_TO_START, q, re.IGNORECASE)
+        and not topics
+        and not re.search(r"\bbank\b|\bSBI\b|வங்கி|बैंक", q, re.IGNORECASE)
+    ):
+        summary = local_text(
+            lang,
+            "Start with the first finding. Ask about any payment to see its record.",
+            "முதல் தகவலிலிருந்து தொடங்குங்கள். எந்தப் பரிவர்த்தனையின் பதிவையும் பார்க்கக் கேளுங்கள்.",
+            "पहली जानकारी से शुरू करें। किसी भी भुगतान का रिकॉर्ड देखने के लिए पूछें।",
+        )
+        return new_answer(q, lang, summary, starting_sections(all_rows, lang))
     evidence_request = bool(
         re.search(
             r"(?:missing|need(?:s)?|lacks?) (?:an? |the )?(?:supporting |itemised )?(?:receipt|evidence|proof)|(?:receipt|evidence|record|proof).*?(?:missing|to look for|look for next)|what (?:would|could) (?:confirm|prove)|(?:ரசீது|ரசீதை|ஆதாரம்).*?(?:இல்லை|தேட|காணவில்லை)|(?:रसीद|सबूत|प्रमाण).*?(?:गायब|नहीं|ढूंढ|ढूँढ|खोज)",
@@ -671,7 +751,9 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
             ),
         )
         if planned:
-            topics = planned
+            # The model only picks topics. Headings stay the person's words or ours.
+            own_words = dict(topics)
+            topics = [(key, own_words.get(key, TOPICS[key][0])) for key, _ in planned]
     ordinal = re.search(
         r"\b(first|second|third) (?:one|topic|section)|இரண்டாவது|दूसरा", q, re.IGNORECASE
     )
@@ -880,12 +962,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
             )
         )
         if key == "stocks" and any("dividend" in l for l in labels):
-            text += local_text(
-                lang,
-                " This includes a possible dividend. A dividend advice or holdings statement would confirm the lead.",
-                " இது ஈவுத்தொகையாக இருக்கலாம். நிறுவனத்தின் பதிவைச் சரிபாருங்கள்.",
-                " यह संभावित लाभांश है। कंपनी की सूचना से इसकी पुष्टि करें।",
-            )
+            text += " " + dividend_note(lang)
         notes = []
         if not selected_ids and not asks_combined and 1 <= len(matches) <= NOTED_ROWS:
             notes = [row_purpose(t, lang) for t in matches]
@@ -976,15 +1053,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
             "எந்தப் பரிவர்த்தனையைப் பார்க்க விரும்புகிறீர்கள்? பெயர், தேதி அல்லது தங்கம், கடன், பங்கு போன்ற வகையைச் சொல்லுங்கள்.",
             "किस भुगतान की जानकारी चाहिए? नाम, तारीख या सोना, कर्ज या लाभांश जैसी श्रेणी बताइए।",
         )
-    answer = {
-        "id": str(uuid4()),
-        "question": q,
-        "language": lang,
-        "summary": summary,
-        "sections": sections,
-        "rating": 0,
-        "createdAt": datetime.now(UTC).isoformat(),
-    }
+    answer = new_answer(q, lang, summary, sections)
     category_command = re.search(
         r"categori[sz]e|classify|(?:label|mark|tag).+\bas\b|வகைப்படுத்த|வகை மாற்ற|श्रेणी बदल|श्रेणी में",
         q,

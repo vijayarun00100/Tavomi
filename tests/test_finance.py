@@ -120,6 +120,36 @@ class EvidenceTotalsTest(unittest.TestCase):
         for words in ("Malligai Jewellers", "R. Kumar", "purpose unknown"):
             self.assertIn(words, section["text"])
 
+    def test_unsure_questions_get_three_places_to_start(self):
+        case = seed_case()
+        july = next(t for t in case["transactions"] if t["reference"] == "TVM-G0705")
+        for language, question in (
+            ("en", "I don't know where to start"),
+            ("en", "Where should I begin?"),
+            ("ta", "எங்கே தொடங்க வேண்டும் என்று தெரியவில்லை"),
+            ("hi", "मुझे नहीं पता कहाँ से शुरू करूँ"),
+        ):
+            answer = build_answer(case, question, language, use_model=False)
+            self.assertEqual(
+                [s["title"] for s in answer["sections"]],
+                ["Start here", "Regular payments", "Money received"],
+            )
+            self.assertEqual(answer["sections"][0]["transactionIds"], [july["id"]])
+        topical = build_answer(
+            case, "Where do I start with the insurance claim?", use_model=False
+        )
+        self.assertEqual(topical["sections"][0]["topic"], "insurance")
+
+    def test_owing_money_is_a_debt_question_but_owning_is_not(self):
+        answer = build_answer(
+            seed_case(),
+            "Did my father own shares, have insurance or owe anyone money?",
+            use_model=False,
+        )
+        self.assertEqual(
+            [s["topic"] for s in answer["sections"]], ["stocks", "insurance", "debt"]
+        )
+
     def test_question_about_sbi_documents_starts_a_new_topic(self):
         case = seed_case()
         case["answers"] = [

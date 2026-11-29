@@ -16,7 +16,7 @@ With a speech key (`WISPR_API_KEY`), Tavomi records in the app and transcribes w
 
 The [demo walkthrough](DEMO.md) goes through the fictional case step by step.
 
-Try **“Which jeweller payment still needs a receipt?”** Tavomi points to the ₹2,000 July payment. Go to **Documents → Add July demo receipt**, then open the saved answer to see it update. Ask **“Show the jeweller payments breakdown”**. The three payments total ₹6,000. The receipts establish ₹4,000 in scheme instalments and ₹2,000 for a repair. The scheme's current balance remains open. To see several topics at once, ask **“Show gold chit, debt and recurring payments”**. Change language from the question field, or play a saved answer aloud. Choose **Tour** on the phone or **Take a tour** on desktop. The walkthrough opens Overview, Documents, Transactions, Saved answers and Visit notes and highlights one working control per page. Skip returns to the page where you started.
+Try **“Which jeweller payment still needs a receipt?”** Tavomi points to the ₹2,000 July payment. Go to **Documents → Add July demo receipt**, then open the chat to see the answer update. Ask **“Show the jeweller payments breakdown”**. The three payments total ₹6,000. The receipts establish ₹4,000 in scheme instalments and ₹2,000 for a repair. The scheme's current balance remains open. To see several topics at once, ask **“Show gold chit, debt and recurring payments”**. Change language from the question field, or play an answer aloud. Choose **Tour** on the phone or **Take a tour** on desktop. The walkthrough opens Overview, Documents, Transactions, Chats and Visit notes and highlights one working control per page. Skip returns to the page where you started.
 
 **Reset sample**, in Documents after adding a sample receipt or in Case settings, starts a fresh guest copy of the fictional case. To try uploads in a new workspace, use the fictional statement and receipts in [samples/](samples/).
 
@@ -76,19 +76,21 @@ Use **Switch workspace** in the case header or the mobile More menu to return to
 | --- | --- |
 | `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_CLIENT_IDS` | Google web/server client and allowed audiences. Register native clients for the package/bundle identifier, and configure the iOS client ID and reversed client ID build settings. The backend verifies the token and maps it to a permanent Tavomi UUID. |
 | `WISPR_API_KEY` | Server-side key for Wispr Flow, Tavomi’s only server speech-to-text provider. Add an approved key to the local `.env` and run `docker compose up -d api` to enable the in-app recorder. Without it, the browser’s own speech recognition is used where available. [Wispr API access](https://api-docs.wisprflow.ai/quickstart) |
-| `AI_PROVIDER` | Optional question interpreter. Use `gloo`, `groq`, or `local`. When blank, Tavomi selects an available key and prefers Groq if both keys are set. The local interpreter handles supported questions when no provider is configured or the selected provider is unavailable. |
-| `GLOO_API_KEY`, `GLOO_MODEL` | Gloo AI Studio key and optional model override. The default is `gloo-openai-gpt-6-luna`. [Gloo API keys](https://studio.ai.gloo.com/api-keys) · [Direct Responses](https://docs.gloo.com/api-guides/direct-responses) |
-| `GROQ_API_KEY`, `GROQ_MODEL` | Groq key and optional model override. The default is `openai/gpt-oss-20b`. [Groq API keys](https://console.groq.com/keys) |
+| `AI_PROVIDER` | Optional model provider. Use `gloo`, `groq`, or `local`. When blank, Tavomi selects an available key and prefers Groq if both keys are set. With a key the model answers every question. Without one, or with `local`, Tavomi's own rules answer. |
+| `GLOO_API_KEY`, `GLOO_MODEL` | Gloo AI Studio key and optional model ID. [Gloo API keys](https://studio.ai.gloo.com/api-keys) · [Model catalog](https://docs.gloo.com/api-guides/supported-models) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Groq key and optional model ID. [Groq API keys](https://console.groq.com/keys) |
 | `DATABASE_URL`, `REDIS_URL`, `TAVOMI_FILES_DIR` | Persistent database, short-term case memory and private file root. Compose connects them automatically. The request API and worker require the same upload volume. |
 | `TAVOMI_DB_PASSWORD`, `TAVOMI_API_DB_PASSWORD`, `TAVOMI_WORKER_DB_PASSWORD` | Separate PostgreSQL credentials for the migration owner, case API and extraction worker. The one-time migration service sets up role permissions and row-level security. Use deployment-specific values outside the local demo. |
 | `TAVOMI_RECORDINGS_MANIFEST` | Permissioned clinician recordings. With Compose, place the file at `private/resources/recordings.json`. Each entry needs `name`, `clinician`, `language` (en, ta or hi), `seconds`, an HTTPS audio `url`, `transcript` and a `permission` record. Obtain permission for the specific audio. The player shows availability per language. |
 | `TAVOMI_DIRECTORY` | Optional sourced bank/merchant payment identifiers. With Compose, use `private/resources/directory.json`. An entry includes `identifier`, `name`, `source` (official HTTPS URL) and `reviewed` (ISO date). A verified account requires `verified: true`, a current `validUntil` date and a source that explicitly ties the exact identifier to its holder. |
  
+Tavomi indexes readable uploads for source-backed questions. With a Gloo vision model, uploaded photos and scanned pages are sent to it as they are, so add only files you are authorised to share with the provider. Otherwise they are read on the server. Answers and visit notes link back to the original statement row, receipt or document passage. A public guest session is limited to 40 model questions a day, and all guests together to 500.
+
 Keep keys in environment configuration and private material in the ignored private folder. For a hosted deployment use HTTPS, managed secrets, private backed-up volumes and a separate database password. The default Compose port binds to loopback. Do not publish uploaded files, demo session tokens, signing credentials or native signing keys.
 
 Spoken answers use the device’s text-to-speech voice.
 
-Copy `.env.example` to `.env` to configure a provider, then run `docker compose up -d` to apply the settings. Tavomi sends masked question text and topic context for interpretation. Evidence, amounts and badges come from the case records.
+Copy `.env.example` to `.env` to configure a provider, then run `docker compose up -d` to apply the settings. With a key, Tavomi sends the masked question and the masked findings and excerpts needed to answer it, including payee and file names. Evidence, amounts and badges come from the case records.
 
 When a CSV or Excel statement has an explicit opening balance, closing balance and a clear set of transactions, Tavomi checks the arithmetic. A mismatch appears in Documents with the expected amount, the reported amount and their source rows.
 

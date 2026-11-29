@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -21,12 +22,13 @@ from docx import Document
 from fastapi.testclient import TestClient
 from google.auth import jwt
 from google.auth.crypt import RSASigner
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from PIL import Image, ImageDraw
 
 from server import db, worker
-from server.app import app
-
+from server.app import app, login
+from server.evidence_agent import FIELDS
 
 def pdf_receipt():
     """Create one searchable PDF page from generated, fictional text."""
@@ -69,6 +71,45 @@ def word_receipt():
 
 def authorization(session):
     return {"Authorization": "Bearer " + session["token"]}
+
+
+def agent_step(action, **fields):
+    return json.dumps(
+        {
+            "action": action,
+            "ids": [],
+            "offset": 0,
+            **dict.fromkeys(FIELDS, ""),
+            **fields,
+        }
+    )
+
+
+def receipt_photo(text):
+    image = Image.new("RGB", (1100, 440), "white")
+    ImageDraw.Draw(image).multiline_text(
+        (40, 35), text, fill="black", font_size=32, spacing=12
+    )
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def mixed_scan():
+    raster = BytesIO()
+    Image.open(
+        BytesIO(
+            receipt_photo(
+                "FICTIONAL SCANNED TABLE\nDate  Merchant  Debit\n2026-07-05  Nila Loom Jewels  2000"
+            )
+        )
+    ).save(raster, format="PDF")
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(raster).pages[0])
+    page.merge_translated_page(PdfReader(BytesIO(pdf_receipt())).pages[0], 0, -350)
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 class AcceptanceTest(unittest.TestCase):
@@ -143,6 +184,307 @@ class AcceptanceTest(unittest.TestCase):
             self.assertTrue(worker.process_one())
             return next(d for d in self.state(h)["documents"] if d["id"] == doc["id"])
         return doc
+
+    def create_workspace(self, name="Fictional records"):
+        return self.ok(self.client.post(
+            "/api/cases/create", headers=self.headers, json={"name": name}
+        ))
+
+    def open_test_workspace(self, subject):
+        self.headers = authorization(login(subject))
+        return self.create_workspace()
+
+    def test_agent_reads_unknown_document_and_reopens_the_citation(self):
+        self.open_test_workspace("agent-fictional-owner")
+        doc = self.upload(
+            "Paper Kestrel holding notice.txt",
+            b"FICTIONAL HOLDING NOTICE\n\nAmber Kite Units: 12\nReport date: 2026-06-30\n",
+        )
+        self.assertEqual(doc["searchCoverage"], "ready")
+        steps = [
+            agent_step("search", query="Amber Kite"),
+            agent_step("read", ids=["e2"]),
+            agent_step("answer", ids=["f1"]),
+        ]
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch(
+                "server.evidence_agent.request_topic_text", side_effect=steps
+            ) as provider,
+        ):
+            result = self.ask("How many Amber Kite units did the notice show?")
+            self.assertEqual(result["answerMode"], "agent")
+            self.assertEqual(provider.call_count, 3)
+
+            self.assertIn("Amber Kite Units: 12", result["summary"])
+            reference = result["sections"][0]["citations"][0]
+            self.assertEqual(reference["documentId"], doc["id"])
+            preview = self.client.post(
+                f"/api/files/{doc['id']}/preview",
+                headers=self.headers,
+                json={"locator": reference["locator"]},
+            )
+            self.ok(preview)
+            visitor = authorization(login("unrelated-fictional-owner"))
+            self.assertEqual(
+                self.client.get(f"/api/files/{doc['id']}", headers=visitor).status_code,
+                404,
+            )
+            # Without a key the app answers by itself and calls no one.
+            with patch.dict(os.environ, {"AI_PROVIDER": "local"}):
+                self.assertEqual(self.ask("Show holdings")["answerMode"], "local")
+            self.assertEqual(provider.call_count, 3)
+
+    def test_a_failed_model_answer_is_reported_and_can_be_sent_again(self):
+        request = {"type": "ask", "question": "Who is R. Kumar?", "requestId": "again"}
+        send = lambda: self.client.post("/api/action", headers=self.headers, json=request)
+        with patch.dict(
+            os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+        ):
+            with patch(
+                "server.evidence_agent.request_topic_text", side_effect=OSError("down")
+            ) as provider:
+                failed = send()
+            # Tried twice, then said so. The app's own rules never stand in.
+            self.assertEqual((failed.status_code, provider.call_count), (503, 2))
+            self.assertEqual(self.state()["answers"], [])
+            with patch(
+                "server.evidence_agent.request_topic_text",
+                return_value=agent_step("answer", ids=["p1"]),
+            ):
+                answer = self.ok(send())["answers"][-1]
+            self.assertEqual(answer["answerMode"], "agent")
+
+    def test_model_answers_from_prepared_findings_and_they_follow_new_evidence(self):
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch(
+                "server.evidence_agent.request_topic_text",
+                return_value=agent_step("answer", ids=["p1"]),
+            ) as provider,
+        ):
+            answer = self.ask("Which payment needs a receipt?")
+            self.assertEqual((answer["answerMode"], provider.call_count), ("agent", 1))
+            self.assertIn("2026-07-05", answer["summary"])
+            self.assertTrue(answer["sections"][0]["offerSampleReceipt"])
+            self.assertEqual(answer["steps"][0], "Checking your records")
+            self.assertIn("3 documents and 6 payments", answer["steps"][1])
+            updated = self.act("demoReceipt")["answers"][-1]
+        self.assertTrue(updated["updated"])
+        self.assertIn("repair", updated["changeNote"])
+        self.assertIn("R. Kumar", updated["summary"])
+
+    def test_agent_can_read_the_open_document_without_a_second_search(self):
+        self.open_test_workspace("direct-document-fictional-owner")
+        doc = self.upload(
+            "Paper Kestrel notice.txt", b"FICTIONAL NOTICE\nAmber Kite Units: 12\n"
+        )
+        steps = [agent_step("read", ids=["e1"]), agent_step("answer", ids=["f1"])]
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch(
+                "server.evidence_agent.request_topic_text", side_effect=steps
+            ) as provider,
+        ):
+            answer = self.ask(
+                "इस नोटिस में कितनी यूनिट हैं?", "hi", focus={"documentId": doc["id"]}
+            )
+            self.assertEqual(
+                answer["sections"][0]["citations"][0]["documentId"], doc["id"]
+            )
+            self.assertEqual(answer["answerMode"], "agent")
+            self.assertIn("Amber Kite Units: 12", answer["summary"])
+            self.assertEqual(provider.call_count, 2)
+
+    def test_question_progress_is_live_and_private_to_its_author(self):
+        self.open_test_workspace("progress-owner")
+        member = authorization(login("progress-relative"))
+        outsider = authorization(login("progress-other-workspace"))
+        invite = self.ok(self.client.post("/api/cases/invite", headers=self.headers))
+        self.ok(
+            self.client.post(
+                "/api/cases/join",
+                headers=member,
+                json={"inviteToken": invite["inviteToken"]},
+            )
+        )
+        held, resume = Event(), Event()
+
+        def model_reply(*args, **kwargs):
+            if not json.loads(args[2])["history"]:
+                return agent_step(
+                    "search", query="Private fixture query", category="insurance"
+                )
+            held.set()
+            self.assertTrue(resume.wait(8))
+            return agent_step("clarify", query="payment")
+
+        request_body = {
+            "type": "ask",
+            "question": "Check the insurer payments",
+            "requestId": "live-progress-fixture",
+        }
+        progress_url = "/api/questions/live-progress-fixture/progress"
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch("server.evidence_agent.request_topic_text", side_effect=model_reply),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            pending = pool.submit(
+                self.client.post, "/api/action", headers=self.headers, json=request_body
+            )
+            try:
+                self.assertTrue(held.wait(8))
+                update = self.ok(self.client.get(progress_url, headers=self.headers))
+                self.assertEqual(update["steps"][0], "Checking your records")
+                self.assertIn("Found 0 payments", update["activity"])
+                self.assertIn(
+                    "Searching your payments and documents for “Private fixture query”",
+                    update["steps"],
+                )
+                for other in (member, outsider):
+                    self.assertEqual(
+                        self.client.get(progress_url, headers=other).status_code, 404
+                    )
+                self.assertEqual(self.client.get(progress_url).status_code, 401)
+            finally:
+                resume.set()
+            self.ok(pending.result(timeout=8))
+            self.assertEqual(
+                self.ok(self.client.get(progress_url, headers=self.headers)),
+                {"activity": None, "steps": []},
+            )
+
+    def test_agent_keeps_wrong_reference_unconfirmed_and_replays_with_new_evidence(
+        self,
+    ):
+        self.open_test_workspace("jeweller-fictional-owner")
+        self.upload(
+            "Nila Loom bank.csv",
+            b"Date,Name,Debit,Reference\n2026-07-05,Nila Loom Jewels,2000,NILA-JUL-26\n",
+        )
+        self.upload(
+            "different-reference.txt",
+            b"Nila Loom Jewels\nGold scheme instalment\nReference: NILA-ALT-26\nAmount: INR 2000\n",
+        )
+        payment = self.state()["transactions"][0]
+        self.assertEqual(payment["status"], "possible")
+        request = {
+            "type": "ask",
+            "question": "Does that receipt match?",
+            "language": "en",
+            "focus": {"transactionId": payment["id"]},
+            "requestId": "jeweller-review",
+        }
+        steps = [agent_step("compare", ids=["e3"]), agent_step("answer", ids=["f1"])]
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch(
+                "server.evidence_agent.request_topic_text", side_effect=steps
+            ) as provider,
+        ):
+            original = self.ok(
+                self.client.post("/api/action", headers=self.headers, json=request)
+            )
+            answer_id = original["answerId"]
+            self.assertEqual(original["answers"][-1]["answerMode"], "agent")
+            self.assertIn("references differ", original["answers"][-1]["summary"])
+            self.assertEqual(
+                self.ok(
+                    self.client.post("/api/action", headers=self.headers, json=request)
+                )["answerId"],
+                answer_id,
+            )
+            self.act("rate", answerId=answer_id, rating=1)
+            self.upload(
+                "july-repair.txt",
+                b"Nila Loom Jewels\nChain clasp repair\nReference: NILA-JUL-26\nAmount: INR 2000\n",
+            )
+            updated = self.state()["answers"][-1]
+            self.assertEqual(updated["id"], answer_id)
+            self.assertIn("Repair", updated["summary"])
+            self.assertTrue(updated["updated"])
+            self.assertEqual(updated["rating"], 1)
+            self.assertEqual(provider.call_count, 2)
+
+    def test_vision_model_reads_images_and_local_ocr_is_not_used(self):
+        self.open_test_workspace("image-fictional-owner")
+        text = "Fictional receipt\nChain clasp repair\nReference: NILA-JUL-26\nAmount: INR 2000"
+        with (
+            patch.dict(
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+            ),
+            patch(
+                "server.worker.read_hosted_image",
+                side_effect=[text, "", "Fictional second scan", "FICTIONAL SCANNED TABLE"],
+            ) as remote,
+            patch("server.worker.recognize", return_value="Local extraction") as local,
+        ):
+            def upload(label, contents):
+                result = self.ok(
+                    self.client.post(
+                        "/api/upload",
+                        headers=self.headers,
+                        files={"file": (label, receipt_photo(contents))},
+                    )
+                )
+                self.assertTrue(worker.process_one())
+                return result["documents"][-1]["id"]
+
+            image_id = upload("prepared.png", text)
+            unreadable = upload("unreadable.png", "Blurred fictional scan")
+            upload("second.png", "Second fictional scan")
+            pdf = self.ok(
+                self.client.post(
+                    "/api/upload",
+                    headers=self.headers,
+                    files={"file": ("mixed.pdf", mixed_scan())},
+                )
+            )
+            self.assertTrue(worker.process_one())
+            self.assertEqual(remote.call_count, 4)
+            self.assertEqual(local.call_count, 0)
+            documents = {d["id"]: d for d in self.state()["documents"]}
+            self.assertEqual(documents[image_id]["searchCoverage"], "ready")
+            self.assertEqual(documents[unreadable]["searchCoverage"], "partial")
+            pdf_id = pdf["documents"][-1]["id"]
+            with db.transaction() as connection:
+                passages = connection.execute(
+                    "SELECT text FROM evidence_units WHERE document_id=?", (pdf_id,)
+                ).fetchall()
+                self.assertTrue(
+                    any("FICTIONAL SCANNED TABLE" in unit["text"] for unit in passages)
+                )
+
+    def test_equal_amount_and_reference_do_not_override_holder_mismatch(self):
+        self.open_test_workspace("two-holder-fictional-owner")
+        self.upload(
+            "holders.csv",
+            (
+                b"Date,Name,Debit,Reference,Holder\n"
+                b"2026-06-05,Paper Kite Life,12000,PAPER-KITE-26,Sample Holder A\n"
+                b"2026-06-05,Paper Kite Life,12000,PAPER-KITE-26,Sample Holder B\n"
+            ),
+        )
+        self.upload(
+            "premium.txt",
+            b"Insurance premium\nReference: PAPER-KITE-26\nAmount: INR 12000\nPolicyholder: Sample Holder B\n",
+        )
+        rows = self.state()["transactions"]
+        self.assertEqual(
+            [(row["holder"], row["status"]) for row in rows],
+            [("Sample Holder A", "possible"), ("Sample Holder B", "documented")],
+        )
 
     def test_create_workspace_scopes_membership_keeps_seed_and_allows_safe_retries(
         self,
@@ -568,6 +910,22 @@ class AcceptanceTest(unittest.TestCase):
         self.act("demoReceipt")
         self.assertEqual(check(), "TVM-U0517")
 
+    def test_follow_ups_stay_inside_their_chat(self):
+        def say(question, chat):
+            return self.ask(question, chatId=chat)
+
+        first = say("Show gold scheme payments", "chat-gold")
+        other = say("Who received these monthly payments?", "chat-monthly")
+        follow = say("Which documents should I take?", "chat-gold")
+        self.assertEqual(
+            [first["chatId"], other["chatId"], follow["chatId"]],
+            ["chat-gold", "chat-monthly", "chat-gold"],
+        )
+        # The follow-up is about the gold scheme, not the question asked in between.
+        self.assertEqual(follow["sections"][0]["topic"], "gold")
+        alone = self.ask("Show repairs")
+        self.assertEqual(alone["chatId"], alone["id"])
+
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {
             "type": "ask",
@@ -811,6 +1169,8 @@ class AcceptanceTest(unittest.TestCase):
             len({(s["state"]["userId"], s["state"]["caseId"]) for s in concurrent}), 1
         )
         UUID(owner["state"]["userId"])
+        self.assertIsNone(owner["state"]["caseId"])
+        self.assertEqual(self.ok(self.client.get("/api/cases", headers=authorization(owner))), [])
         self.assertIsNone(owner["state"]["userPicture"])
         self.assertIsNone(self.demo["state"]["userPicture"])
         for untrusted in (
@@ -830,9 +1190,14 @@ class AcceptanceTest(unittest.TestCase):
             self.ok(signin("owner"))["state"]["userPicture"], owner_picture
         )
         self.headers = authorization(owner)
+        self.assertEqual(self.client.post(
+            "/api/action", headers=self.headers, json={"type": "createFolder", "name": "Should wait"}
+        ).status_code, 409)
+        workspace = self.create_workspace()
         self.assertEqual(self.state()["documents"], [])
         family_picture = "https://lh4.googleusercontent.com/a/fictional-relative"
         relative = self.ok(signin("relative", picture=family_picture))
+        self.assertIsNone(relative["state"]["caseId"])
         member = authorization(relative)
         self.assertNotEqual(owner["state"]["userId"], relative["state"]["userId"])
         csv = b"Date,Name,Debit,Credit,Reference\n2026-07-14,Test contractor,14.44,,QA-14072026\n"
@@ -865,7 +1230,7 @@ class AcceptanceTest(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(snapshot["documents"][0]["status"], "ready")
             self.assertEqual(snapshot["transactions"][0]["amountPaise"], 1444)
-            self.assertEqual(snapshot["caseId"], owner["state"]["caseId"])
+            self.assertEqual(snapshot["caseId"], workspace["caseId"])
             self.assertEqual(snapshot["userPicture"], owner_picture)
             self.assertEqual(len(snapshot["answers"]), 1)
         self.ok(

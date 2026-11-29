@@ -36,8 +36,8 @@
       "name": "Tele MANAS",
       "kind": "support",
       "phone": "14416",
-      "dial": "tel:+9114416?oai_link_source=model_response_hotline",
-      "url": "https://telemanas.mohfw.gov.in/home?oai_link_source=model_response_hotline",
+      "dial": "tel:14416",
+      "url": "https://telemanas.mohfw.gov.in/home",
       "country": "IN"
     }
   ],

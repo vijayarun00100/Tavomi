@@ -43,7 +43,7 @@ class StorageMigrationTest(unittest.TestCase):
                     "Date,Name,Debit,Credit,Reference\n2026-05-01,Synthetic,10.50,,QA-123456\n"
                 )
                 connection.execute(
-                    "INSERT INTO files VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO files(id,case_id,uploader,name,storage_key,checksum,bytes) VALUES(?,?,?,?,?,?,?)",
                     (
                         file_id,
                         cid,
@@ -78,6 +78,30 @@ class StorageMigrationTest(unittest.TestCase):
                     [r["amountPaise"] for r in state["transactions"]], [1050]
                 )
                 self.assertEqual(state["documents"][0]["status"], "ready")
+                original_id = state["transactions"][0]["id"]
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) AS n FROM evidence_units"
+                    ).fetchone()["n"],
+                    2,
+                )
+
+            with db.transaction(True) as connection:
+                connection.execute(
+                    "UPDATE jobs SET index_only=1,status='queued',attempts=0"
+                )
+            self.assertTrue(worker.process_one())
+            with db.transaction() as connection:
+                state, _ = db.read_case(connection, cid)
+                self.assertEqual(
+                    [row["id"] for row in state["transactions"]], [original_id]
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) AS n FROM evidence_units"
+                    ).fetchone()["n"],
+                    2,
+                )
 
     def test_existing_case_moves_to_indexed_ledger_and_retains_sources(self):
         from server.finance import seed_case
@@ -150,18 +174,20 @@ class PostgreSQLIntegrationTest(unittest.TestCase):
         subject = "workspace-check-" + str(uuid4())
         picture = "https://lh3.googleusercontent.com/a/fictional-workspace-owner"
         session = login(subject, picture=picture)
-        other = login(subject)
-        self.assertEqual(other["state"]["userPicture"], picture)
         headers = {"Authorization": "Bearer " + session["token"]}
-        other_headers = {"Authorization": "Bearer " + other["token"]}
-        original = session["state"]["caseId"]
-        creation = {"name": "Family records", "requestId": str(uuid4())}
 
         def post(path, **kwargs):
             response = requests.post(api + path, headers=headers, timeout=10, **kwargs)
             self.assertEqual(response.status_code, 200, response.text[:200])
             return response.json()
 
+        self.assertIsNone(session["state"]["caseId"])
+        self.assertEqual(requests.get(api + "/api/cases", headers=headers, timeout=10).json(), [])
+        original = post("/api/cases/create", json={"name": "First workspace"})["caseId"]
+        other = login(subject)
+        self.assertEqual(other["state"]["userPicture"], picture)
+        other_headers = {"Authorization": "Bearer " + other["token"]}
+        creation = {"name": "Family records", "requestId": str(uuid4())}
         with ThreadPoolExecutor(max_workers=2) as pool:
             made, retry = pool.map(
                 lambda _: post("/api/cases/create", json=creation), range(2)
@@ -247,16 +273,20 @@ class PostgreSQLIntegrationTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text[:200])
             return response.json()
 
-        def ask(client):
+        def ask(client, request_id=None):
             return post(
                 client,
                 "/api/action",
                 json={
                     "type": "ask",
                     "question": "Show gold scheme",
-                    "requestId": str(uuid4()),
+                    "requestId": request_id or str(uuid4()),
                 },
             )["answers"][-1]
+
+        self.assertIsNone(owner["state"]["caseId"])
+        self.assertIsNone(relative["state"]["caseId"])
+        post(a, "/api/cases/create", json={"name": "Fictional family records"})
 
         def set_session(con, token):
             con.execute(
@@ -336,11 +366,16 @@ class PostgreSQLIntegrationTest(unittest.TestCase):
         self.assertEqual(state["transactions"][0]["amountPaise"], 1444)
         original = endpoint + "/api/files/" + state["documents"][0]["id"]
         self.assertEqual(b.get(original, timeout=10).status_code, 404)
-        owner_answer = ask(a)
+        progress_id = str(uuid4())
+        owner_answer = ask(a, progress_id)
+        progress = endpoint + f"/api/questions/{progress_id}/progress"
+        self.assertEqual(a.get(progress, timeout=10).json(), {"activity": None, "steps": []})
+        self.assertEqual(b.get(progress, timeout=10).status_code, 404)
         token = post(a, "/api/cases/invite")["inviteToken"]
         joined = post(b, "/api/cases/join", json={"inviteToken": token})
         self.assertEqual(joined["answers"], [])
         self.assertEqual(b.get(original, timeout=10).content, content)
+        self.assertEqual(b.get(progress, timeout=10).status_code, 404)
         member_answer = ask(b)
         with db.transaction() as con:
             set_session(con, relative["token"])

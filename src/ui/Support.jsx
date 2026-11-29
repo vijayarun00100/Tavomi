@@ -272,6 +272,11 @@ export function Settings({
             onPress={signIn}
           />
         )}
+        {Boolean(features?.aiProvider) && (
+          <T size={12} color={C.muted}>
+            Tavomi’s AI reads your questions, the records needed to answer them and uploaded images.
+          </T>
+        )}
         {state.isDemo && !features?.google && (
           <T size={12} color={C.muted}>
             Google sign-in is unavailable in this deployment.

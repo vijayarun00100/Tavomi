@@ -19,9 +19,9 @@ export const tourSteps = [
     body: "Search for a name, date or reference. Open a matching payment to see what the statement says and what still needs proof.",
   },
   {
-    screen: "Saved answers",
-    title: "Pick up a question later",
-    body: "Search for a question you’ve asked. Open its saved answer to check the evidence again after you add a receipt.",
+    screen: "Chats",
+    title: "Pick up a chat later",
+    body: "Search your questions. Open a chat to keep asking, or to check the evidence again after you add a receipt.",
   },
   {
     screen: "Visit notes",

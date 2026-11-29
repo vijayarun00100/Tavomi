@@ -63,6 +63,9 @@ services:
       <<: *environment
       DATABASE_URL: "dbname=tavomi host=postgres user=tavomi_worker"
       PGPASSWORD: ${TAVOMI_WORKER_DB_PASSWORD:-local_worker_only}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      GLOO_API_KEY: ${GLOO_API_KEY:-}
+      GLOO_MODEL: ${GLOO_MODEL:-}
     command: ["python", "-m", "server.worker"]
   postgres:
     image: postgres:16-alpine

@@ -195,7 +195,7 @@ export function DocumentRow({ doc, onPress, last = false }) {
           {doc.name}
         </T>
         <T size={12} color={review ? "#825219" : C.muted}>
-          {[kind, status].filter(Boolean).join(" · ")}
+          {[kind, status, doc.searchCoverage === "partial" && "Partly readable"].filter(Boolean).join(" · ")}
         </T>
       </View>
       <Icon name="right" size={14} color={C.faint} />

@@ -340,7 +340,7 @@ async function runCase(browser, viewport, phone) {
     await assertMenuClosed(page);
     await openListedWorkspace(page, sampleName);
     await page.getByText("Case overview", { exact: true }).waitFor();
-    await btn("Saved answers, 0").waitFor();
+    await btn("Chats, 0").waitFor();
     const jewellerRows = page.getByRole("button", {
       name: /^View Malligai Jewellers,/,
     });

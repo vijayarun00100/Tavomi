@@ -83,13 +83,13 @@ async function checkStory(page) {
   await capture(page, "4-reference-differs");
   await closeDialog(page);
 
-  await open(page, "Saved answers");
-  await button(page, "Reopen " + question).click();
+  await open(page, "Chats");
+  await button(page, "Open chat " + question).click();
   await page.getByText(/the payment references differ/).waitFor();
   await button(page, "Add July demo receipt").click();
   await page.getByText(/July repair receipt added/).waitFor();
-  await open(page, "Saved answers");
-  await button(page, "Reopen " + question).click();
+  await open(page, "Chats");
+  await button(page, "Open chat " + question).click();
   await page
     .getByText(
       "New evidence: July repair receipt.txt documents the 5 Jul 2026 ₹2,000 payment to Malligai Jewellers as a repair.",
@@ -110,6 +110,37 @@ async function checkStory(page) {
   await closeDialog(page);
 }
 
+async function checkChats(page) {
+  const input = page.getByRole("textbox", {
+    name: "Your question or editable voice transcript",
+  });
+  async function say(words) {
+    await input.fill(words);
+    const reply = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/action",
+    );
+    await button(page, "Send question").click();
+    assert.equal((await reply).status(), 200);
+    await page.getByRole("button", { name: "All chats", exact: true }).waitFor();
+  }
+  await open(page, "Chats");
+  await button(page, "Open chat " + question).click();
+  await say("What does the May receipt say?");
+  // Both turns of the chat stay on screen.
+  await page.getByText(question, { exact: true }).waitFor();
+  await page.getByText(/reference TVM-G0505/).waitFor();
+  await checkWidth(page, "A chat");
+  await capture(page, "6-chat");
+  await button(page, "New chat").click();
+  await page.getByText("Follow-up questions stay in this chat.", { exact: false }).waitFor();
+  await say("What was the biggest payment?");
+  assert.equal(await page.getByText(question, { exact: true }).count(), 0);
+  await open(page, "Chats");
+  await button(page, "Open chat What was the biggest payment?").waitFor();
+  await page.getByText(/2 questions/).waitFor();
+  await capture(page, "7-chats");
+}
+
 async function checkReset(page) {
   await open(page, "Documents");
   await button(page, "Reset sample").click();
@@ -121,7 +152,7 @@ async function checkReset(page) {
   await button(confirm, "Start again").click();
   assert.equal((await session).status(), 200);
   await button(page, "Case documents, 3").waitFor();
-  await button(page, "Saved answers, 0").waitFor();
+  await button(page, "Chats, 0").waitFor();
   await capture(page, "6-after-reset");
 }
 
@@ -239,6 +270,7 @@ async function inSample(browser, viewport, check, initScript) {
 async function runAt(browser, viewport) {
   const story = async (page) => {
     await checkStory(page);
+    await checkChats(page);
     await checkReset(page);
   };
   await inSample(browser, viewport, story, recordSpeech);

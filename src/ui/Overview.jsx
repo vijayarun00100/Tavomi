@@ -616,7 +616,7 @@ function FirstDocument({ onUpload, hasAnswers, onAnswers, wide, isDemo }) {
       </Hit>
       {hasAnswers && (
         <Button
-          label="Open saved answers"
+          label="Open chats"
           icon="chat"
           onPress={onAnswers}
           style={{ alignSelf: "flex-start" }}
@@ -694,7 +694,7 @@ export function Overview({
   const stats = [
     { icon: "folder", title: "Case documents", value: docs.length, go: "Documents" },
     { icon: "arrows", title: "Transactions", value: txs.length, go: "Transactions" },
-    { icon: "chat", title: "Saved answers", value: ans.length, go: "Saved answers" },
+    { icon: "chat", title: "Chats", value: new Set(ans.map((a) => a.chatId || a.id)).size, go: "Chats" },
   ];
   const effectiveWidth = width / Math.max(1, fontScale);
   const stackedStats = effectiveWidth < 335 || (effectiveWidth < 480 && stats.some(m => m.value >= 10000));
@@ -716,7 +716,7 @@ export function Overview({
           isDemo={state.isDemo}
           onUpload={onUpload || (() => go("Documents"))}
           hasAnswers={ans.length > 0}
-          onAnswers={() => go("Saved answers")}
+          onAnswers={() => go("Chats")}
         />
       </View>
     );

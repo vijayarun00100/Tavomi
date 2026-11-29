@@ -228,6 +228,7 @@ export function Settings({
   language,
   chooseLanguage,
   tour,
+  resetSample,
   busy,
   notice,
 }) {
@@ -360,6 +361,9 @@ export function Settings({
       <Panel title="Help">
         <View style={wrap}>
           <Button label="Replay the case tour" icon="help" onPress={tour} />
+          {state.isDemo && (
+            <Button label="Reset sample" onPress={resetSample} disabled={busy} />
+          )}
         </View>
       </Panel>
     </View>

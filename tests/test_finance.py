@@ -19,10 +19,12 @@ class EvidenceTotalsTest(unittest.TestCase):
             self.assertEqual(len(clue["transactionIds"]), 1)
             self.assertIn("2026-07-05", clue["text"])
             self.assertIn("₹2,000", clue["text"])
+            self.assertTrue(clue["offerSampleReceipt"])
         add_demo_receipt(case)
         resolved = build_answer(case, requests[0][1], use_model=False)["sections"][0]
         self.assertEqual(resolved["transactionIds"], [])
         self.assertIn("already have supporting records", resolved["text"])
+        self.assertNotIn("offerSampleReceipt", resolved)
 
     def test_answers_say_what_the_july_payment_was_for(self):
         from server.finance import add_demo_receipt

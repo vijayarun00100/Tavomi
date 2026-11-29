@@ -180,6 +180,7 @@ export function Answer({
   reading,
   onNote,
   onFile,
+  addSampleReceipt,
 }) {
   const [expanded, setExpanded] = useState({}),
     [split, setSplit] = useState(null);
@@ -236,6 +237,7 @@ export function Answer({
           small
           kind="quiet"
           label="View payment"
+          style={{ alignSelf: "flex-start" }}
           onPress={() => onRow(index.get(a.changeIds[0]))}
         />
       )}
@@ -258,6 +260,16 @@ export function Answer({
               {s.title}
             </T>
             <T color={C.text}>{s.text}</T>
+            {s.offerSampleReceipt && state.isDemo && state.isSampleCase && (
+              <Button
+                small
+                icon="plus"
+                label="Add July demo receipt"
+                disabled={busy}
+                onPress={() => addSampleReceipt("july")}
+                style={{ alignSelf: "flex-start" }}
+              />
+            )}
             {!!items.length && (
               <>
                 <Hit

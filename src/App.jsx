@@ -657,6 +657,15 @@ function Workspace({ api, screen, navigation, children }) {
     if (state.isDemo) setModal({ type: "demoUpload", folderId });
     else return run(() => upload(false, folderId));
   }
+  async function addSampleReceipt(which) {
+    if (await doAct("demoReceipt", { which }))
+      setNotice(
+        which === "mismatch"
+          ? "Receipt added. Its reference differs, so it stays unconfirmed."
+          : "July repair receipt added. Matching findings have been updated.",
+      );
+  }
+  const confirmReset = () => setModal({ type: "resetSample" });
   async function applyProposal(proposal) {
     if (
       proposal?.type !== "categorize" ||
@@ -846,6 +855,7 @@ function Workspace({ api, screen, navigation, children }) {
               })
             }
             onDelete={(x) => setModal({ type: "deleteAnswer", id: x.id })}
+            addSampleReceipt={addSampleReceipt}
             onRead={onRead}
             stopSpeech={silence}
             reading={reading === a.id}
@@ -876,13 +886,8 @@ function Workspace({ api, screen, navigation, children }) {
           upload={addDocument}
           createFolder={name => doAct("createFolder", {name})}
           moveDocuments={(ids, folderId) => doAct("moveDocuments", {ids, folderId})}
-          demoReceipt={async () => {
-            const next = await doAct("demoReceipt", {});
-            if (next)
-              setNotice(
-                "July repair receipt added. Matching findings have been updated.",
-              );
-          }}
+          demoReceipt={addSampleReceipt}
+          resetSample={confirmReset}
           busy={busy}
         />
       );
@@ -948,6 +953,7 @@ function Workspace({ api, screen, navigation, children }) {
           language={language}
           chooseLanguage={() => setModal({ type: "language" })}
           tour={startTour}
+          resetSample={confirmReset}
           busy={busy}
           notice={setNotice}
         />
@@ -1149,6 +1155,29 @@ function Workspace({ api, screen, navigation, children }) {
             setNotice("Visit note prepared for download.");
           }}
         />
+      );
+    }
+    if (modal.type === "resetSample") {
+      title = "Start the sample again?";
+      body = (
+        <View style={{ gap: 14 }}>
+          <T color={C.muted}>
+            This opens a fresh copy of the fictional case. Answers, notes and
+            files from this demo visit are left behind.
+          </T>
+          <View style={wrap}>
+            <Button label="Cancel" onPress={close} />
+            <Button
+              kind="primary"
+              label="Start again"
+              disabled={busy}
+              onPress={() => {
+                move("Overview");
+                void run(api.resetSample);
+              }}
+            />
+          </View>
+        </View>
       );
     }
     if (modal.type === "deleteAnswer" || modal.type === "deleteNote") {

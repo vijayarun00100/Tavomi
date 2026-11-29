@@ -567,7 +567,15 @@ def next_to_check(rows):
     )
 
 
-def next_evidence_section(matches, key, heading, lang):
+def sample_receipt_fits(row, documents):
+    """Whether the July sample receipt would explain this payment and is not yet added."""
+    receipt = fixtures.receipt(DEMO_RECEIPTS["july"])
+    return row.get("reference") == receipt["lines"][0]["reference"] and all(
+        d["id"] != receipt["id"] for d in documents
+    )
+
+
+def next_evidence_section(matches, key, heading, lang, documents):
     row = next_to_check(matches)
     if row:
         name = mask(row["name"])
@@ -631,7 +639,7 @@ def next_evidence_section(matches, key, heading, lang):
             "கிடைத்த ஆவணங்களில் பொருந்தும் பரிவர்த்தனை இல்லை.",
             "उपलब्ध रिकॉर्ड में मिलता हुआ भुगतान नहीं मिला।",
         )
-    return {
+    section = {
         "topic": key,
         "title": heading,
         "text": text,
@@ -639,6 +647,9 @@ def next_evidence_section(matches, key, heading, lang):
         "countedIds": [],
         "totalPaise": 0,
     }
+    if row and sample_receipt_fits(row, documents):
+        section["offerSampleReceipt"] = True
+    return section
 
 
 def dividend_note(lang):
@@ -667,7 +678,7 @@ def overview_section(topic, title, rows, lang, notes):
     }
 
 
-def starting_sections(rows, lang):
+def starting_sections(rows, documents, lang):
     """Offer three places to begin: the first open payment, regular ones and money in."""
     repeating = repeated(rows)
     regular = [t for t in rows if t["id"] in repeating]
@@ -676,7 +687,7 @@ def starting_sections(rows, lang):
         "dividend" in b["label"] for t in received for b in t.get("badges", [])
     )
     return [
-        next_evidence_section(rows, "all", "Start here", lang),
+        next_evidence_section(rows, "all", "Start here", lang, documents),
         overview_section(
             "recurring",
             "Regular payments",
@@ -727,7 +738,8 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
             "முதல் தகவலிலிருந்து தொடங்குங்கள். எந்தப் பரிவர்த்தனையின் பதிவையும் பார்க்கக் கேளுங்கள்.",
             "पहली जानकारी से शुरू करें। किसी भी भुगतान का रिकॉर्ड देखने के लिए पूछें।",
         )
-        return new_answer(q, lang, summary, starting_sections(all_rows, lang))
+        sections = starting_sections(all_rows, state.get("documents", []), lang)
+        return new_answer(q, lang, summary, sections)
     evidence_request = bool(
         re.search(
             r"(?:missing|need(?:s)?|lacks?) (?:an? |the )?(?:supporting |itemised )?(?:receipt|evidence|proof)|(?:receipt|evidence|record|proof).*?(?:missing|to look for|look for next)|what (?:would|could) (?:confirm|prove)|(?:ரசீது|ரசீதை|ஆதாரம்).*?(?:இல்லை|தேட|காணவில்லை)|(?:रसीद|सबूत|प्रमाण).*?(?:गायब|नहीं|ढूंढ|ढूँढ|खोज)",
@@ -885,7 +897,11 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
                     for t in rows
                     if t["category"] == "gold" or might_be_instalment(t)
                 ]
-            sections.append(next_evidence_section(matches, key, heading, lang))
+            sections.append(
+                next_evidence_section(
+                    matches, key, heading, lang, state.get("documents", [])
+                )
+            )
             continue
         documented = key == "gold"
         counted = (

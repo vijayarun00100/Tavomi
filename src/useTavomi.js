@@ -327,7 +327,14 @@ export function useTavomi() {
     await Promise.all([device.setValue('session',null),device.setValue('entry',null)]);
     if (!await revoke) setError('You signed out on this device. Tavomi could not confirm the server sign-out.');
   }),[run,clearSession]);
-  return {state,stage,cases,startDemo,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,language,setLanguage,draft,saveDraft,
+  // A guest's records live with the guest session, so a new session is a clean sample.
+  const resetSample=useCallback(async()=>{
+    await signOut();
+    await startDemo();
+    const sample=(await listCases())?.find(item=>item.isSampleCase);
+    if (sample) await openCase(sample.id);
+  },[signOut,startDemo,listCases,openCase]);
+  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,language,setLanguage,draft,saveDraft,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

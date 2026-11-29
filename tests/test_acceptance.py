@@ -507,6 +507,34 @@ class AcceptanceTest(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 422)
 
+    def test_sample_files_upload_into_an_empty_workspace(self):
+        self.ok(
+            self.client.post(
+                "/api/cases/create", headers=self.headers, json={"name": "Samples"}
+            )
+        )
+        samples = Path(__file__).resolve().parent.parent / "samples"
+
+        def add(name):
+            doc = self.upload(name, (samples / name).read_bytes())
+            self.assertEqual(doc["status"], "ready")
+            return sorted(self.state()["transactions"], key=lambda t: t["date"])
+
+        rows = add("fictional-statement.csv")
+        self.assertEqual([t["category"] for t in rows], ["insurance"] * 3)
+        rows = add("fictional-receipt-different-reference.txt")
+        self.assertEqual([len(t["evidence"]) for t in rows], [0, 0, 0])
+        self.assertEqual([len(t["nearMisses"]) for t in rows], [0, 0, 1])
+        rows = add("fictional-receipt-matching.txt")
+        self.assertEqual([len(t["evidence"]) for t in rows], [0, 0, 1])
+        self.assertEqual(
+            (rows[2]["status"], rows[2]["documentedCategory"]),
+            ("documented", "insurance"),
+        )
+        section = self.ask("Appa account-la insurance payment irukka?")["sections"][0]
+        self.assertEqual(section["topic"], "insurance")
+        self.assertEqual(len(section["transactionIds"]), 3)
+
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {
             "type": "ask",

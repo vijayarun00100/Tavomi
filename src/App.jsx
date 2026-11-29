@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { receiptCommand } from "./receiptCommand";
+import { readAloud } from "./readAloud";
 import { asksToAddDocument } from "./voice";
 import {
   BackHandler,
@@ -499,6 +500,7 @@ function Workspace({ api, screen, navigation, children }) {
     features,
     playRecording,
     stopRecordingPlayback,
+    fetchSpeech,
   } = api;
   const { width, fontScale } = useWindowDimensions(),
     inset = useSafeAreaInsets();
@@ -516,6 +518,7 @@ function Workspace({ api, screen, navigation, children }) {
     [selected, setSelected] = useState([]),
     [notice, setNotice] = useState(""),
     [reading, setReading] = useState(null),
+    [preparingVoice, setPreparingVoice] = useState(false),
     [urgent, setUrgent] = useState(false);
   const scroll = useRef(null),
     tourOrigin = useRef(null),
@@ -524,6 +527,7 @@ function Workspace({ api, screen, navigation, children }) {
     beforePause = useRef("Overview"),
     draftRef = useRef(draft || ""),
     voiceSession = useRef(0),
+    readRun = useRef(0),
     focusRecordingControls = useRef(false),
     spokenDraft = useRef(""),
     pendingAsk = useRef(null),
@@ -566,10 +570,21 @@ function Workspace({ api, screen, navigation, children }) {
     }
   }, [state?.caseId]);
   function silence() {
+    readRun.current += 1;
     stopSpeech?.();
     stopRecordingPlayback?.();
     setReading(null);
+    setPreparingVoice(false);
   }
+  // Speech still being fetched must not start in another case or after signing out.
+  useEffect(
+    () => () => {
+      readRun.current += 1;
+      setReading(null);
+      setPreparingVoice(false);
+    },
+    [state?.caseId],
+  );
   function move(n, tourNavigation = false) {
     setModal(null);
     const returningToOrigin = !tourNavigation && tourOrigin.current?.routes[tourOrigin.current.index].name === n;
@@ -810,24 +825,47 @@ function Workspace({ api, screen, navigation, children }) {
       }),
     );
   }
+  const playClip = (audio) =>
+    new Promise((resolve, reject) => {
+      playRecording(`data:audio/mpeg;base64,${audio}`, (error) =>
+        error ? reject(error) : resolve(),
+      ).catch(reject);
+    });
   async function onRead(a) {
     if (!a) return;
     silence();
     setReading(a.id);
-    try {
-      await speak(
-        // An updated answer leads with what the new evidence changed.
-        masked([a.changeNote, a.summary || answerText(a)].filter(Boolean).join(" ")),
-        a.language || language,
-        (err) => {
-          setReading(null);
-          if (err) setNotice(err.message || "Speech stopped.");
-        },
-      );
-    } catch (e) {
+    const run = readRun.current;
+    const current = () => run === readRun.current;
+    // An updated answer leads with what the new evidence changed.
+    const words = masked([a.changeNote, a.summary || answerText(a)].filter(Boolean).join(" "));
+    const finished = (error) => {
+      if (!current()) return;
       setReading(null);
-      setNotice(e.message || "Speech is unavailable.");
-    }
+      setPreparingVoice(false);
+      if (error) setNotice(error.message || "Speech stopped.");
+    };
+    const speakOnDevice = async (text) => {
+      try {
+        await speak(text, a.language || language, finished);
+      } catch (error) {
+        finished(error);
+      }
+    };
+    if (!features.speechProvider || Platform.OS !== "web") return speakOnDevice(words);
+    setPreparingVoice(true);
+    await readAloud({
+      fetchPart: (part) => fetchSpeech(a.id, part),
+      play: playClip,
+      isCurrent: current,
+      started: () => setPreparingVoice(false),
+      fallback: (rest) => {
+        setPreparingVoice(false);
+        setNotice("Using this device’s voice.");
+        return speakOnDevice(rest ? masked(rest) : words);
+      },
+      done: finished,
+    });
   }
   function composer(compact) {
     return (
@@ -910,6 +948,7 @@ function Workspace({ api, screen, navigation, children }) {
               onRead={onRead}
               stopSpeech={silence}
               reading={reading === a.id}
+              preparingVoice={reading === a.id && preparingVoice}
               onNote={(x) =>
                 setModal({
                   type: "editNote",

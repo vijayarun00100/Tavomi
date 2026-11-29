@@ -367,7 +367,8 @@ export function useTavomi() {
     const sample=(await listCases())?.find(item=>item.isSampleCase);
     if (sample) await openCase(sample.id);
   },[signOut,startDemo,listCases,openCase]);
-  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
+  const fetchSpeech=useCallback((answerId,part)=>request('speech',token.current,{answerId,part},false,activeCase.current),[]);
+  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

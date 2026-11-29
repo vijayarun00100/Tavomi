@@ -1,6 +1,7 @@
 """Tavomi HTTP API. Every financial read and write resolves the current case membership."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import mimetypes
@@ -23,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
-from . import db, worker
+from . import db, speech, worker
 from .catalog import LABELS
 from .evidence import PAGE_SIZE, find_units, matching_units, packaged_units
 from .evidence_agent import investigate
@@ -44,6 +45,7 @@ from .services import (
     ai_config,
     features,
     is_support_request,
+    speech_config,
     transcribe,
     voice_provider,
 )
@@ -488,16 +490,23 @@ def ids_in_case(body, key, case):
 # cannot spend without end. Signed-in people are not limited.
 GUEST_AGENT_TURNS = 40
 GUEST_AGENT_TURNS_PER_DAY = 500
+GUEST_SPEECH_PARTS = 60
+GUEST_SPEECH_PARTS_PER_DAY = 1500
 guest_turns = Counter()
 
 
 def take_agent_turn(person):
+    return take_guest_turn(person, "agent", GUEST_AGENT_TURNS, GUEST_AGENT_TURNS_PER_DAY)
+
+
+def take_guest_turn(person, service, per_visitor, per_day):
+    """Count a guest's use of a paid or shared service. Signed-in people are not capped."""
     # ponytail: counted in this process and reset on restart. Store it if the API scales out.
     if not person["demo"]:
         return True
-    day = date.today().isoformat()
-    visitor = (day, person["user_id"])
-    if guest_turns[visitor] >= GUEST_AGENT_TURNS or guest_turns[day] >= GUEST_AGENT_TURNS_PER_DAY:
+    day = (service, date.today().isoformat())
+    visitor = (*day, person["user_id"])
+    if guest_turns[visitor] >= per_visitor or guest_turns[day] >= per_day:
         return False
     guest_turns[visitor] += 1
     guest_turns[day] += 1
@@ -889,6 +898,39 @@ def action(request: Request, body: dict):
                 worker.current_answers(connection, uid, cid, case),
             )
         return view(connection, person, case)
+
+
+@app.post("/api/speech")
+def speak_answer(request: Request, body: dict):
+    """One part of a saved answer as audio. The caller names an answer and never sends text."""
+    config = speech_config()
+    require(config, "Spoken answers use this device's voice.", 503)
+    answer_id = field(body, "answerId", 64)
+    part = body.get("part", 0)
+    require(type(part) is int and part >= 0, "Unknown part of the answer.")
+    with db.transaction() as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        case, _ = db.read_case(connection, person["case_id"])
+        answers = worker.current_answers(
+            connection, person["user_id"], person["case_id"], case
+        )
+    answer = next((a for a in answers if a.get("id") == answer_id), None)
+    require(answer, "Answer not found.", 404)
+    parts = speech.spoken_parts(answer)
+    require(part < len(parts), "Unknown part of the answer.", 404)
+    require(
+        take_guest_turn(
+            person, "speech", GUEST_SPEECH_PARTS, GUEST_SPEECH_PARTS_PER_DAY
+        ),
+        "This demo has reached its voice limit for today.",
+        429,
+    )
+    try:
+        audio = speech.synthesize(config, parts[part], answer.get("language", "en"))
+    except speech.SpeechError:
+        raise HTTPException(503, "Spoken answers use this device's voice.")
+    return {"parts": parts, "audio": base64.b64encode(audio).decode()}
 
 
 @app.post("/api/voice")

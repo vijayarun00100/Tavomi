@@ -250,6 +250,7 @@ export function Answer({
   onRead,
   stopSpeech,
   reading,
+  preparingVoice,
   onNote,
   onFile,
   onRefresh,
@@ -478,7 +479,7 @@ export function Answer({
         <Button
           small
           icon={reading ? "stop" : "volume"}
-          label={reading ? "Stop reading" : "Read aloud"}
+          label={preparingVoice ? "Preparing voice…" : reading ? "Stop reading" : "Read aloud"}
           onPress={reading ? stopSpeech : () => onRead(a)}
         />
         <Button

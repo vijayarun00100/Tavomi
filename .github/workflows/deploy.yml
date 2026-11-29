@@ -2,11 +2,11 @@ name: Deploy live demo
 
 on:
   push:
-    branches: [main]
+    branches: [main, RC]
   workflow_dispatch:
     inputs:
       sha:
-        description: Commit SHA to build (leave empty for the latest commit of main)
+        description: Commit SHA to build (leave empty to build the selected branch)
         required: false
 
 permissions:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   test:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/RC'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

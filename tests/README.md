@@ -30,12 +30,16 @@ node tests/voice-browser.cjs http://127.0.0.1:5173
 
 Each viewport uses a fresh fictional workspace. The configured fixture sends a generated tone through the actual audio worklet, checks silence, quiet and loud levels, and inspects the mono WAV and selected language at the local Wispr request boundary. The test supplies the transcript there. It covers pointer and keyboard cancellation, permission denial, reduced motion, the compact follow-up editor and review before sending. An empty workspace checks that the spoken “Add a bank statement” command opens the fictional-file chooser only after review.
 
-Missing and stale configuration fixtures check that the overview and follow-up editors receive focus and that microphone capture, browser recognition and audio uploads stay unused. User-agent fixtures exercise the iPhone keyboard, Android floating bubble and desktop shortcut guidance. The test also checks a configuration change immediately before recording and a rejected upload after recording. Set `CHROME_EXECUTABLE` to use an installed Chromium browser. Set `TAVOMI_VOICE_SCREENSHOTS` to a directory to capture idle, listening and transcript review at both sizes.
+Missing and stale configuration fixtures, in a browser without speech recognition or with an unsupported provider, check that the overview and follow-up editors receive focus and that microphone capture, browser recognition and audio uploads stay unused. User-agent fixtures exercise the iPhone keyboard, Android floating bubble and desktop shortcut guidance. The test also checks a configuration change immediately before recording and a rejected upload after recording. Set `CHROME_EXECUTABLE` to use an installed Chromium browser. Set `TAVOMI_VOICE_SCREENSHOTS` to a directory to capture idle, listening and transcript review at both sizes.
 
 ## Guided case tour in Chromium
 
 With the same local preview and Playwright setup, run `node tests/tour-browser.cjs http://127.0.0.1:5173`. The desktop run creates an isolated fictional case with a saved answer and visit note. The phone run simulates the Google credential callback and opens an empty workspace backed by a real local guest session. It verifies that signing out returns to Welcome and revokes that session. Both check all five page targets, replay, exit destinations, responsive resizing, and whether the tour changes any case records. Set `TAVOMI_TOUR_SCREENSHOTS` to a directory to capture each step at both screen sizes.
 
+
+## Sample story, demo receipts and reset
+
+Run `node tests/sample-story-browser.cjs http://127.0.0.1:5173` against a local preview with its API running. At 1366 and 390 pixels with reduced motion, it follows the fictional sample as a first visitor would: the overview shortcuts and payment to check, the answer asking for a receipt, a receipt with another reference that stays unconfirmed, the July receipt with its change note on the saved answer, and Reset sample. When the server has no speech key it also checks browser dictation with a stand-in recognizer (review before sending, cancel, and the audio notice) and the Dictate hint in a browser without recognition. It fails on any browser console error. Set `TAVOMI_DEMO_SCREENSHOTS` to a directory to capture each step.
 
 ## Welcome, workspaces and document reader
 

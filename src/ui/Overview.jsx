@@ -47,6 +47,12 @@ const examples = [
   ["arrows", "Recurring payments", "Show me recurring payments"],
   ["wallet", "Debt", "Show me debt repayments"],
 ];
+// The fictional sample's story: find the unexplained payment, then whom to ask.
+const sampleExamples = [
+  ["file", "Needs a receipt", "Which payment needs a receipt?"],
+  ["gold", "Jeweller payments", "Show the jeweller payments breakdown"],
+  ["chat", "Whom to contact", "Whom should I contact about the gold scheme?"],
+];
 function QuestionShortcuts({ items, onAsk, disabled, onComposer = false }) {
   return (
     <View style={{ ...wrap, columnGap: 8, rowGap: 0, marginTop: onComposer ? 8 : 0 }}>
@@ -222,7 +228,9 @@ export function Composer({
   medium,
   compact = false,
   hasRecords = true,
+  isSample = false,
 }) {
+  const shortcuts = isSample ? sampleExamples : examples;
   const input = useRef(null);
   const focusOnMount = useRef(false);
   const [typing, setTyping] = useState(false);
@@ -307,14 +315,22 @@ export function Composer({
         marginBottom: 6,
       }}
     >
-      <T accessibilityLiveRegion="polite" size={12} color={C.accent}>
+      <T accessibilityLiveRegion="polite" size={12} color={C.accent} style={{ flexShrink: 1, textAlign: "center" }}>
         {voice.status?.replace(/\.$/u, "") || "Listening"}
       </T>
       <RecordingTime />
+      {voiceProvider === "browser" && (
+        <T size={11} color={C.muted} style={{ width: "100%", textAlign: "center" }}>
+          Your browser’s speech service processes this audio (Google in Chrome).
+        </T>
+      )}
     </View>
   );
+  const unavailable = Platform.OS === "web"
+    ? "Voice input isn’t set up in this version yet. Type your question, or dictate with the Wispr Flow app if it’s installed. "
+    : "";
   const message = showFlowHint && useInstalledFlow
-    ? flowKeyboardHint()
+    ? unavailable + flowKeyboardHint()
     : voice.status === "Transcript ready." && question
       ? "Review your question, then send it." : voice.status;
   const feedback = !occupied && Boolean(message) && !message.startsWith("Listening") && (
@@ -327,8 +343,8 @@ export function Composer({
     const sideArt = wide && fontScale < 1.45;
     const art = <LedgerArt width={sideArt ? (medium ? 222 : 354) : 88} />;
     const toolbar = <>
-      <View>
-        {voice.active ? listening : <VoiceStage compact inline useInstalledFlow={useInstalledFlow} starting={voice.starting}
+      <View style={{ flexShrink: 1, maxWidth: "100%" }}>
+        {voice.active ? listening : <VoiceStage compact inline transcriber={transcriber} starting={voice.starting}
           transcribing={voice.transcribing} disabled={busy} onPress={toggleMic} />}
         <TourRing screen="Overview" radius={22} />
       </View>
@@ -356,7 +372,7 @@ export function Composer({
           <QuestionEditor input={input} question={question} setQuestion={setQuestion} disabled={disabled}
             canSend={canSend} send={() => { if (canSend) onAsk(question); }} wide={wide} toolbar={toolbar} />
           {feedback && <View style={{ marginTop: 8 }}>{feedback}</View>}
-          {hasRecords && <QuestionShortcuts items={examples} onAsk={onAsk} disabled={disabled} onComposer />}
+          {hasRecords && <QuestionShortcuts items={shortcuts} onAsk={onAsk} disabled={disabled} onComposer />}
         </View>
       </View>
     );
@@ -377,7 +393,7 @@ export function Composer({
           ) : (
             <VoiceStage
               compact
-              useInstalledFlow={useInstalledFlow}
+              transcriber={transcriber}
               starting={voice.starting}
               transcribing={voice.transcribing}
               disabled={busy}
@@ -477,7 +493,7 @@ export function Composer({
                 listening
               ) : (
                 <VoiceStage
-                  useInstalledFlow={useInstalledFlow}
+                  transcriber={transcriber}
                   starting={voice.starting}
                   transcribing={voice.transcribing}
                   disabled={busy}
@@ -553,7 +569,7 @@ export function Composer({
         </View>
       </View>
       {hasRecords && (
-        <QuestionShortcuts items={examples.slice(0, wide ? 3 : 2)} onAsk={onAsk} disabled={disabled} />
+        <QuestionShortcuts items={shortcuts.slice(0, wide ? 3 : 2)} onAsk={onAsk} disabled={disabled} />
       )}
     </View>
   );
@@ -685,7 +701,9 @@ export function Overview({
   const sorted = [...txs].sort((a, b) =>
     String(b.date).localeCompare(String(a.date)),
   );
+  // The server picks the same payment its "needs a receipt" answer cites.
   const paymentToCheck =
+    txs.find((t) => t.id === state.paymentToCheckId) ||
     sorted.find((t) => t.status === "conflict") ||
     sorted.find((t) => t.status === "possible");
   const sideBySide = wide && !medium;

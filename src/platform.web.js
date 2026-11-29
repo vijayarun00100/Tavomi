@@ -1,4 +1,4 @@
-import {apiUrl, wisprCaptureSettings, microphoneLevel, publicConfig, recordingError, voiceUploadPath, voiceLocale, wavFromFrames} from './voice';
+import {apiUrl, browserRecognition, wisprCaptureSettings, microphoneLevel, publicConfig, recordingError, voiceUploadPath, voiceLocale, wavFromFrames} from './voice';
 
 export const apiOrigin = (import.meta.env.VITE_TAVOMI_API_URL || '').replace(/\/$/, '');
 
@@ -6,8 +6,17 @@ let currentVoice;
 let playback;
 let identityLibrary;
 
+const microphoneDenied = 'Microphone access was denied. Allow it in your browser or type your question.';
+const noSpeech = 'No speech was heard. Try again or type your question.';
+const recognitionErrors = {
+  'not-allowed': microphoneDenied,
+  'service-not-allowed': microphoneDenied,
+  'no-speech': noSpeech,
+  network: 'Browser speech recognition needs an internet connection. Type your question.',
+};
+
 function messageOf(error) {
-  return error?.name === 'NotAllowedError' ? 'Microphone access was denied. Allow it in your browser or type your question.' : error?.message || 'Voice input could not start.';
+  return error?.name === 'NotAllowedError' ? microphoneDenied : error?.message || 'Voice input could not start.';
 }
 
 function finish(session, status = '', needsKeyboard = false) {
@@ -27,10 +36,41 @@ async function releaseMicrophone(session) {
   if (session.audio && session.audio.state !== 'closed') await session.audio.close();
 }
 
+// The browser records and transcribes by itself. Only the final words reach the question box.
+function startRecognition(session) {
+  try {
+    const Recognition = browserRecognition();
+    const recognition = session.recognition = new Recognition();
+    recognition.lang = voiceLocale(session.language);
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    let transcript = '';
+    recognition.onstart = () => {
+      if (currentVoice === session) session.onPhase?.('listening', 'Listening with your browser’s speech recognition.');
+    };
+    recognition.onresult = ({results}) => {
+      transcript = Array.from(results).filter(result => result.isFinal).map(result => result[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    };
+    recognition.onerror = ({error}) => {
+      if (error !== 'aborted') finish(session, recognitionErrors[error] || 'Voice input could not start. Try again or type.', true);
+    };
+    recognition.onend = () => {
+      if (currentVoice !== session) return;
+      if (!transcript) return finish(session, noSpeech, true);
+      session.onText?.(transcript);
+      finish(session, 'Transcript ready.');
+    };
+    recognition.start();
+  } catch (error) {
+    finish(session, messageOf(error), true);
+  }
+}
+
 export async function startVoice(options = {}) {
   if (currentVoice) throw new Error('Voice input is already in use. Try again in a moment.');
   const session = {...options, chunks: [], cancelled: false};
   currentVoice = session;
+  if (options.voiceProvider === 'browser') return startRecognition(session);
   try {
     session.settings = await wisprCaptureSettings(options);
     if (session.cancelled) return;
@@ -77,6 +117,11 @@ export async function startVoice(options = {}) {
 export async function stopVoice({discard = false, atLimit = false} = {}) {
   const session = currentVoice;
   if (!session) return;
+  if (session.voiceProvider === 'browser') {
+    if (!discard) return session.recognition?.stop();
+    finish(session);
+    return session.recognition?.abort();
+  }
   if (discard) {
     session.discard = true;
     const alreadyStopping = session.cancelled;

@@ -24,10 +24,12 @@ from starlette.datastructures import UploadFile
 from . import db, worker
 from .catalog import LABELS
 from .finance import (
+    DEMO_RECEIPTS,
     add_demo_receipt,
     build_answer,
     demo_file,
     mask,
+    next_to_check,
     seed_case,
 )
 from .fixtures import BANK as SAMPLE_STATEMENT
@@ -224,6 +226,7 @@ def view(connection, person, case=None):
             "isDemo": bool(person["demo"]),
             "isSampleCase": sample_case(case),
             "isFamilyArchive": bool(person.get("is_family_archive")),
+            "paymentToCheckId": (next_to_check(case["transactions"]) or {}).get("id"),
             "documents": [{"folderId": None, **doc} for doc in case["documents"]],
             "userName": person["name"],
             "userPicture": None if person["demo"] else person["picture"],
@@ -614,8 +617,14 @@ def action(request: Request, body: dict):
                 "Sample receipts are available in the fictional case.",
                 403,
             )
-            add_demo_receipt(case)
-            worker.evidence_changed(case)
+            which = body.get("which", "july")
+            require(
+                isinstance(which, str) and which in DEMO_RECEIPTS,
+                "Choose a sample receipt.",
+            )
+            before = worker.explanations(case)
+            add_demo_receipt(case, which)
+            worker.evidence_changed(case, before)
         elif kind == "saveNote":
             note_id = field(body, "id", 100, True) or str(uuid.uuid4())
             status = body.get("status", "open")

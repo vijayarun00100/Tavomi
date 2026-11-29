@@ -180,6 +180,7 @@ export function Answer({
   reading,
   onNote,
   onFile,
+  addSampleReceipt,
 }) {
   const [expanded, setExpanded] = useState({}),
     [split, setSplit] = useState(null);
@@ -230,6 +231,16 @@ export function Answer({
         {a.question}
       </T>
       {a.updated && <Tag label="Updated with new evidence" />}
+      {!!a.changeNote && <T color={C.text}>{a.changeNote}</T>}
+      {index.has(a.changeIds?.[0]) && (
+        <Button
+          small
+          kind="quiet"
+          label="View payment"
+          style={{ alignSelf: "flex-start" }}
+          onPress={() => onRow(index.get(a.changeIds[0]))}
+        />
+      )}
       {!sections.length && a.summary && <T color={C.text}>{a.summary}</T>}
       {sections.map((s, i) => {
         const items = (s.transactionIds || [])
@@ -249,6 +260,16 @@ export function Answer({
               {s.title}
             </T>
             <T color={C.text}>{s.text}</T>
+            {s.offerSampleReceipt && state.isDemo && state.isSampleCase && (
+              <Button
+                small
+                icon="plus"
+                label="Add July demo receipt"
+                disabled={busy}
+                onPress={() => addSampleReceipt("july")}
+                style={{ alignSelf: "flex-start" }}
+              />
+            )}
             {!!items.length && (
               <>
                 <Hit

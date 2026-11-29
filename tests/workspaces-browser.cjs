@@ -318,12 +318,7 @@ async function runCase(browser, viewport, phone) {
     return response.json();
   }
   try {
-    const featureResponse = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/features",
-    );
     await page.goto(preview.href);
-    const configured =
-      (await (await featureResponse).json()).voiceProvider === "wispr";
     await page.getByTestId("welcome-screen").waitFor();
     assert.equal(await btn("Explore demo").isEnabled(), true);
     assert.equal(
@@ -404,7 +399,8 @@ async function runCase(browser, viewport, phone) {
     await input.waitFor();
     assert.equal(await input.isEditable(), true);
     await speak
-      .getByText(configured ? "Speak" : "Use Wispr Flow", { exact: true })
+      // With or without a speech key, Chromium can take dictation.
+      .getByText("Speak", { exact: true })
       .waitFor();
     await language.getByText("English", { exact: true }).waitFor();
     assert.equal(await send.isDisabled(), true);

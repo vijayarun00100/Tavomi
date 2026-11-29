@@ -2,6 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Platform} from 'react-native';
 import * as device from './platform';
 import {isUrgent, supportContacts, wantsSupport} from './safety';
+import {effectiveVoiceProvider} from './voice';
 
 const origin = device.apiOrigin ?? (Platform.OS === 'web' ? '' : Platform.OS === 'android' ? 'http://10.0.2.2:8765' : 'http://127.0.0.1:8765');
 const baseFeatures = {wispr:false, groq:false, google:null, support:{recordings:[],contacts:supportContacts}};
@@ -48,6 +49,7 @@ export function useTavomi() {
   const [stage, setStage] = useState('welcome'), [cases, setCases] = useState([]);
   const [ready, setReady] = useState(false), [error, setError] = useState(''), [pending,setPending] = useState(0);
   const [features,setFeatures]=useState(baseFeatures);
+  const voiceProvider=effectiveVoiceProvider(features.voiceProvider);
   const [language,setDisplayLanguage]=useState('en'), [draft,setDraft]=useState('');
   const [voiceState,setVoiceState]=useState(idleVoice);
   // Audio callbacks update the meter independently of the workspace render cycle.
@@ -292,12 +294,12 @@ export function useTavomi() {
     try {
       device.stopSpeech();device.stopRecordingPlayback();
       await device.startVoice({
-        language, token:token.current, apiBase:origin, voiceProvider:features.voiceProvider||null,
+        language, token:token.current, apiBase:origin, voiceProvider,
         voiceMaxSeconds:features.voiceMaxSeconds, onPhase, onLevel, onEnd,
         onText:text=>{ if (current()) onText(text); },
       });
     } catch(e) { onEnd(e?.message || 'Voice input could not start. Try again or type.', true); }
-  },[features.voiceProvider,features.voiceMaxSeconds,language]);
+  },[voiceProvider,features.voiceMaxSeconds,language]);
   const stop=useCallback(async options=>{
     if (options?.discard) return discardVoice();
     const session = voiceSession.current;
@@ -327,7 +329,14 @@ export function useTavomi() {
     await Promise.all([device.setValue('session',null),device.setValue('entry',null)]);
     if (!await revoke) setError('You signed out on this device. Tavomi could not confirm the server sign-out.');
   }),[run,clearSession]);
-  return {state,stage,cases,startDemo,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,language,setLanguage,draft,saveDraft,
+  // A guest's records live with the guest session, so a new session is a clean sample.
+  const resetSample=useCallback(async()=>{
+    await signOut();
+    await startDemo();
+    const sample=(await listCases())?.find(item=>item.isSampleCase);
+    if (sample) await openCase(sample.id);
+  },[signOut,startDemo,listCases,openCase]);
+  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

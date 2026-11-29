@@ -12,9 +12,13 @@ docker compose up --build -d
 
 Open [the case workspace](http://localhost:8765). The first build downloads dependencies. The web interface, FastAPI, extraction worker, PostgreSQL and Redis start with no external developer credentials. Set `TAVOMI_PORT` to choose a different host port. Start with **Continue with Google** for a family account, or **Explore demo** for a guest session with fictional files. The workspace picker lets you choose an existing workspace or create a named, empty one. Open the labelled fictional sample to follow the walkthrough below.
 
-For dictation without a developer key, choose **Use Wispr Flow**. Tavomi focuses the question field. Start the installed Flow desktop app with your dictation shortcut, use the Wispr Flow keyboard on iPhone, or tap the Flow bubble on Android. Review the inserted words and choose **Send**. You can also type directly. [Wispr Flow setup and controls](https://docs.wisprflow.ai/articles/6409258247-flow-bubble-requirements)
+With a speech key (`WISPR_API_KEY`), Tavomi records in the app and transcribes with Wispr Flow. Without one, browsers with built-in speech recognition, such as Chrome and Edge, take dictation with **Speak**; the audio goes to the browser’s speech service. In other browsers, type your question, or choose **Dictate** and use an installed Wispr Flow app: its desktop shortcut, the iPhone keyboard or the Android bubble. Either way, review the words before you choose **Send**. [Wispr Flow setup and controls](https://docs.wisprflow.ai/articles/6409258247-flow-bubble-requirements)
+
+The [demo walkthrough](DEMO.md) goes through the fictional case step by step.
 
 Try **“Which jeweller payment still needs a receipt?”** Tavomi points to the ₹2,000 July payment. Go to **Documents → Add July demo receipt**, then open the saved answer to see it update. Ask **“Show the jeweller payments breakdown”**. The three payments total ₹6,000. The receipts establish ₹4,000 in scheme instalments and ₹2,000 for a repair. The scheme's current balance remains open. To see several topics at once, ask **“Show gold chit, debt and recurring payments”**. Change language from the question field, or play a saved answer aloud. Choose **Tour** on the phone or **Take a tour** on desktop. The walkthrough opens Overview, Documents, Transactions, Saved answers and Visit notes and highlights one working control per page. Skip returns to the page where you started.
+
+**Reset sample**, in Documents after adding a sample receipt or in Case settings, starts a fresh guest copy of the fictional case. To try uploads in a new workspace, use the fictional statement and receipts in [samples/](samples/).
 
 ## Run the bare native apps
 
@@ -71,7 +75,7 @@ Use **Switch workspace** in the case header or the mobile More menu to return to
 | Setting | Purpose |
 | --- | --- |
 | `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_CLIENT_IDS` | Google web/server client and allowed audiences. Register native clients for the package/bundle identifier, and configure the iOS client ID and reversed client ID build settings. The backend verifies the token and maps it to a permanent Tavomi UUID. |
-| `WISPR_API_KEY` | Server-side key for Wispr Flow, Tavomi’s sole dictation provider. Add an approved key to the local `.env` and run `docker compose up -d api` to enable the in-app recorder. [Wispr API access](https://api-docs.wisprflow.ai/quickstart) |
+| `WISPR_API_KEY` | Server-side key for Wispr Flow, Tavomi’s only server speech-to-text provider. Add an approved key to the local `.env` and run `docker compose up -d api` to enable the in-app recorder. Without it, the browser’s own speech recognition is used where available. [Wispr API access](https://api-docs.wisprflow.ai/quickstart) |
 | `AI_PROVIDER` | Optional question interpreter. Use `gloo`, `groq`, or `local`. When blank, Tavomi selects an available key and prefers Groq if both keys are set. The local interpreter handles supported questions when no provider is configured or the selected provider is unavailable. |
 | `GLOO_API_KEY`, `GLOO_MODEL` | Gloo AI Studio key and optional model override. The default is `gloo-openai-gpt-6-luna`. [Gloo API keys](https://studio.ai.gloo.com/api-keys) · [Direct Responses](https://docs.gloo.com/api-guides/direct-responses) |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Groq key and optional model override. The default is `openai/gpt-oss-20b`. [Groq API keys](https://console.groq.com/keys) |

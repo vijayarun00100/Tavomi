@@ -1,5 +1,7 @@
 x-backend: &backend
   image: tavomi-local
+  # Build from this checkout instead of first trying to pull tavomi-local.
+  pull_policy: build
   build:
     context: .
     dockerfile: server/Dockerfile
@@ -26,6 +28,7 @@ x-backend: &backend
 services:
   migrate:
     image: tavomi-local
+    pull_policy: build
     build:
       context: .
       dockerfile: server/Dockerfile

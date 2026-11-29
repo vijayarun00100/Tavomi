@@ -305,7 +305,12 @@ export function TransactionRow({
     </View>
   );
 }
-export function FileManager({ state, onOpen, upload, demoReceipt, busy, createFolder, moveDocuments, openArchive }) {
+// The server's fixed IDs for the receipts a guest can add to the sample (server/fixtures.py).
+const sampleReceiptIds = {
+  july: "1ad2e449-94ff-5fde-bfd0-a32b59e5a3f8",
+  mismatch: "bb914a1c-de07-5e06-b366-8050cd54375d",
+};
+export function FileManager({ state, onOpen, upload, demoReceipt, resetSample, busy, createFolder, moveDocuments, openArchive }) {
   const [q, setQ] = useState("");
   const [folderId, setFolderId] = useState(null);
   const [newFolder, setNewFolder] = useState(false), [name, setName] = useState("");
@@ -346,9 +351,8 @@ export function FileManager({ state, onOpen, upload, demoReceipt, busy, createFo
       setMessage(`${count} ${count === 1 ? "file" : "files"} moved.`);
     }
   }
-  const hasSampleReceipt = state.documents?.some((d) =>
-    /repair|july.*receipt|receipt.*july/i.test(d.id + " " + d.name),
-  );
+  const hasSampleReceipt = (which) =>
+    allDocs.some((d) => d.id === sampleReceiptIds[which]);
   return (
     <View style={{ gap: 18 }}>
       {openArchive && <Hit label="Open four-year sample records" onPress={openArchive} disabled={busy}
@@ -373,14 +377,26 @@ export function FileManager({ state, onOpen, upload, demoReceipt, busy, createFo
           <TourControl screen="Documents">
             <Button icon="upload" label="Choose a file" kind="primary" disabled={busy} onPress={() => upload(currentFolder)} />
           </TourControl>
-          {state.isSampleCase && !hasSampleReceipt && (
+          {state.isSampleCase && !hasSampleReceipt("july") && (
             <Button
               label="Add July demo receipt"
               icon="plus"
               disabled={busy}
-              onPress={demoReceipt}
+              onPress={() => demoReceipt("july")}
             />
           )}
+          {state.isSampleCase && !hasSampleReceipt("mismatch") && (
+            <Button
+              label="Add receipt with another reference"
+              icon="plus"
+              disabled={busy}
+              onPress={() => demoReceipt("mismatch")}
+            />
+          )}
+          {state.isDemo && state.isSampleCase &&
+            Object.keys(sampleReceiptIds).some(hasSampleReceipt) && (
+              <Button kind="quiet" label="Reset sample" disabled={busy} onPress={resetSample} />
+            )}
         </View>
         {state.isDemo && (
           <T size={12} color={C.muted}>

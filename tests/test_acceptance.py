@@ -470,16 +470,103 @@ class AcceptanceTest(unittest.TestCase):
     def test_new_receipt_updates_saved_answer_and_preserves_rating(self):
         before = self.ask("Show repairs")
         other = self.ask("Show gold")
+        untouched = self.ask("Show insurance")
         self.act("rate", answerId=before["id"], rating=1)
         self.act("rate", answerId=other["id"], rating=-1)
         state = self.act("demoReceipt")
-        updated, unaffected = state["answers"]
+        updated, scheme, unaffected = state["answers"]
         self.assertEqual(updated["sections"][0]["totalPaise"], 200000)
         self.assertEqual(updated["original"]["sections"][0]["totalPaise"], 0)
-        self.assertEqual((updated["rating"], unaffected["rating"]), (1, -1))
+        self.assertEqual((updated["rating"], scheme["rating"]), (1, -1))
         self.assertTrue(updated["updated"])
-        self.assertEqual(unaffected["sections"], other["sections"])
+        # The repair receipt changes what the gold answer says about July, never its total.
+        for key in ("countedIds", "totalPaise"):
+            self.assertEqual(scheme["sections"][0][key], other["sections"][0][key])
+        self.assertEqual(unaffected["sections"], untouched["sections"])
+        self.assertNotIn("updated", unaffected)
         self.assertEqual(self.act("demoReceipt")["documents"], state["documents"])
+
+    def test_guest_sample_adds_the_other_reference_receipt_only_by_name(self):
+        state = self.act("demoReceipt", which="mismatch")
+        added = next(
+            d for d in state["documents"] if "another reference" in d["name"]
+        )
+        self.assertIn(
+            b"TVM-R0705",
+            self.client.get("/api/files/" + added["id"], headers=self.headers).content,
+        )
+        july = next(t for t in state["transactions"] if t["reference"] == "TVM-G0705")
+        self.assertEqual(
+            [m["documentId"] for m in july["nearMisses"]], [added["id"]]
+        )
+        for which in ("august", ["july"]):
+            response = self.client.post(
+                "/api/action",
+                headers=self.headers,
+                json={"type": "demoReceipt", "which": which},
+            )
+            self.assertEqual(response.status_code, 422)
+
+    def test_sample_files_upload_into_an_empty_workspace(self):
+        self.ok(
+            self.client.post(
+                "/api/cases/create", headers=self.headers, json={"name": "Samples"}
+            )
+        )
+        samples = Path(__file__).resolve().parent.parent / "samples"
+
+        def add(name):
+            doc = self.upload(name, (samples / name).read_bytes())
+            self.assertEqual(doc["status"], "ready")
+            return sorted(self.state()["transactions"], key=lambda t: t["date"])
+
+        rows = add("fictional-statement.csv")
+        self.assertEqual([t["category"] for t in rows], ["insurance"] * 3)
+        rows = add("fictional-receipt-different-reference.txt")
+        self.assertEqual([len(t["evidence"]) for t in rows], [0, 0, 0])
+        self.assertEqual([len(t["nearMisses"]) for t in rows], [0, 0, 1])
+        rows = add("fictional-receipt-matching.txt")
+        self.assertEqual([len(t["evidence"]) for t in rows], [0, 0, 1])
+        self.assertEqual(
+            (rows[2]["status"], rows[2]["documentedCategory"]),
+            ("documented", "insurance"),
+        )
+        section = self.ask("Appa account-la insurance payment irukka?")["sections"][0]
+        self.assertEqual(section["topic"], "insurance")
+        self.assertEqual(len(section["transactionIds"]), 3)
+
+    def test_updated_answer_says_what_the_new_receipt_changed(self):
+        self.ask("Which payment needs a receipt?")
+        self.ask("Show R. Kumar payments")
+        july = next(
+            t for t in self.state()["transactions"] if t["reference"] == "TVM-G0705"
+        )
+        self.act("demoReceipt")
+        # A later change to the case must not erase the note.
+        self.act("demoReceipt", which="mismatch")
+        asked, unrelated = self.state()["answers"]
+        self.assertTrue(asked["updated"])
+        self.assertEqual(asked["changeIds"], [july["id"]])
+        for words in ("repair", "Malligai Jewellers", "5 Jul 2026"):
+            self.assertIn(words, asked["changeNote"])
+        self.assertNotIn("changeNote", unrelated)
+        self.assertNotIn("_evidenceChanges", self.state())
+
+    def test_payment_to_check_follows_the_needs_a_receipt_answer(self):
+        def check():
+            state = self.state()
+            chosen = next(
+                t
+                for t in state["transactions"]
+                if t["id"] == state["paymentToCheckId"]
+            )
+            cited = self.ask("Which payment needs a receipt?")["sections"][0]
+            self.assertEqual(cited["transactionIds"], [chosen["id"]])
+            return chosen["reference"]
+
+        self.assertEqual(check(), "TVM-G0705")
+        self.act("demoReceipt")
+        self.assertEqual(check(), "TVM-U0517")
 
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {

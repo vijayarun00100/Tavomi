@@ -14,6 +14,8 @@ Open [the case workspace](http://localhost:8765). The first build downloads depe
 
 With a speech key (`WISPR_API_KEY`), Tavomi records in the app and transcribes with Wispr Flow. Without one, browsers with built-in speech recognition, such as Chrome and Edge, take dictation with **Speak**; the audio goes to the browser’s speech service. In other browsers, type your question, or choose **Dictate** and use an installed Wispr Flow app: its desktop shortcut, the iPhone keyboard or the Android bubble. Either way, review the words before you choose **Send**. [Wispr Flow setup and controls](https://docs.wisprflow.ai/articles/6409258247-flow-bubble-requirements)
 
+The [demo walkthrough](DEMO.md) goes through the fictional case step by step.
+
 Try **“Which jeweller payment still needs a receipt?”** Tavomi points to the ₹2,000 July payment. Go to **Documents → Add July demo receipt**, then open the saved answer to see it update. Ask **“Show the jeweller payments breakdown”**. The three payments total ₹6,000. The receipts establish ₹4,000 in scheme instalments and ₹2,000 for a repair. The scheme's current balance remains open. To see several topics at once, ask **“Show gold chit, debt and recurring payments”**. Change language from the question field, or play a saved answer aloud. Choose **Tour** on the phone or **Take a tour** on desktop. The walkthrough opens Overview, Documents, Transactions, Saved answers and Visit notes and highlights one working control per page. Skip returns to the page where you started.
 
 **Reset sample**, in Documents after adding a sample receipt or in Case settings, starts a fresh guest copy of the fictional case. To try uploads in a new workspace, use the fictional statement and receipts in [samples/](samples/).

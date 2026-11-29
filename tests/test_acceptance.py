@@ -486,6 +486,27 @@ class AcceptanceTest(unittest.TestCase):
         self.assertNotIn("updated", unaffected)
         self.assertEqual(self.act("demoReceipt")["documents"], state["documents"])
 
+    def test_guest_sample_adds_the_other_reference_receipt_only_by_name(self):
+        state = self.act("demoReceipt", which="mismatch")
+        added = next(
+            d for d in state["documents"] if "another reference" in d["name"]
+        )
+        self.assertIn(
+            b"TVM-R0705",
+            self.client.get("/api/files/" + added["id"], headers=self.headers).content,
+        )
+        july = next(t for t in state["transactions"] if t["reference"] == "TVM-G0705")
+        self.assertEqual(
+            [m["documentId"] for m in july["nearMisses"]], [added["id"]]
+        )
+        for which in ("august", ["july"]):
+            response = self.client.post(
+                "/api/action",
+                headers=self.headers,
+                json={"type": "demoReceipt", "which": which},
+            )
+            self.assertEqual(response.status_code, 422)
+
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {
             "type": "ask",

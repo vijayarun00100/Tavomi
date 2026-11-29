@@ -15,7 +15,10 @@ from .services import mask, plan_topics
 demo_file = fixtures.demo_file
 # Answers spell out individual payments only while there are this few of them.
 NOTED_ROWS = 3
+# The sample receipts a guest can add, by their position in fixtures.RECEIPTS.
+DEMO_RECEIPTS = {"july": 2, "mismatch": 3}
 __all__ = [
+    "DEMO_RECEIPTS",
     "add_demo_receipt",
     "build_answer",
     "demo_file",
@@ -78,6 +81,31 @@ def directory(state):
         except (ValueError, OSError, TypeError, AttributeError):
             pass
     return result
+
+
+def same_payee(doc, item, row):
+    if item.get("partyId") and row.get("partyId"):
+        return item["partyId"].casefold() == row["partyId"].casefold()
+    if item.get("name"):
+        return item["name"].casefold() == row["name"].casefold()
+    # Uploaded receipts have no payee field, so look for the name in their text.
+    return row["name"].casefold() in doc.get("preview", "").casefold()
+
+
+def near_misses(row, documents):
+    """Receipt lines that look like this payment but carry another reference."""
+    refs = strong_ref(row)
+    return [
+        (doc, item)
+        for doc in documents
+        for item in doc.get("lines", [])
+        if refs
+        and strong_ref(item)
+        and not refs & strong_ref(item)
+        and item["amountPaise"] == row["amountPaise"]
+        and (not item.get("date") or item["date"] == row["date"])
+        and same_payee(doc, item, row)
+    ]
 
 
 def reconcile(state):
@@ -227,6 +255,18 @@ def reconcile(state):
                     "The statement wording is a clue. A supporting document can establish the purpose.",
                 )
             )
+        misses = [] if evidence[t["id"]] else near_misses(t, documents)
+        for doc, item in misses:
+            badges.append(
+                badge(
+                    "Reference differs",
+                    f"{doc['name']} shows the same amount, but its reference ({item['reference']}) differs from this payment's ({t['reference']}). It can't be confirmed as the same payment.",
+                )
+            )
+        t["nearMisses"] = [
+            {"documentId": doc["id"], "locator": item["locator"], "label": doc["name"]}
+            for doc, item in misses
+        ]
         if t.get("familyCategory"):
             badges.append(
                 badge(
@@ -243,8 +283,8 @@ def seed_case():
     return reconcile(fixtures.seed_case())
 
 
-def add_demo_receipt(state):
-    receipt = fixtures.receipt(2)
+def add_demo_receipt(state, which="july"):
+    receipt = fixtures.receipt(DEMO_RECEIPTS[which])
     if all(d["id"] != receipt["id"] for d in state["documents"]):
         state["documents"].append(receipt)
     return reconcile(state)
@@ -382,6 +422,16 @@ def purpose_phrase(category):
     return "a repair" if category == "repair" else LABELS[category].lower()
 
 
+def reference_differs(row, lang):
+    value = inr(row["amountPaise"])
+    return local_text(
+        lang,
+        f"Both show {value}, but the payment references differ. I can't confirm this is the same payment.",
+        f"இரண்டிலும் {value} உள்ளது, ஆனால் பரிவர்த்தனைக் குறிப்பெண்கள் வேறுபடுகின்றன. இது அதே பரிவர்த்தனை என்று உறுதிப்படுத்த முடியவில்லை.",
+        f"दोनों में {value} है, लेकिन भुगतान संदर्भ अलग हैं। यह वही भुगतान है, इसकी पुष्टि नहीं हो सकती।",
+    )
+
+
 def row_purpose(row, lang):
     """Say what one payment was for, or which record would show it."""
     details = f"{short_date(row['date'])} · {inr(row['amountPaise'])}"
@@ -399,6 +449,8 @@ def row_purpose(row, lang):
             f"{details}: {label}. ஆதாரம்: {source}.",
             f"{details}: {label}। प्रमाण: {source}।",
         )
+    if row.get("nearMisses"):
+        return f"{details}: {reference_differs(row, lang)}"
     text = local_text(
         lang,
         f"{details}: purpose not documented yet.",
@@ -535,6 +587,8 @@ def next_evidence_section(matches, key, heading, lang):
                 "इसी संदर्भ और भुगतान का उद्देश्य बताने वाली रसीद या लिखित पुष्टि खोजें।",
             )
         text = f"{details}. {tip}"
+        if row.get("nearMisses"):
+            text += " " + reference_differs(row, lang)
     elif matches:
         text = local_text(
             lang,

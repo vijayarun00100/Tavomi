@@ -24,6 +24,7 @@ from starlette.datastructures import UploadFile
 from . import db, worker
 from .catalog import LABELS
 from .finance import (
+    DEMO_RECEIPTS,
     add_demo_receipt,
     build_answer,
     demo_file,
@@ -614,7 +615,12 @@ def action(request: Request, body: dict):
                 "Sample receipts are available in the fictional case.",
                 403,
             )
-            add_demo_receipt(case)
+            which = body.get("which", "july")
+            require(
+                isinstance(which, str) and which in DEMO_RECEIPTS,
+                "Choose a sample receipt.",
+            )
+            add_demo_receipt(case, which)
             worker.evidence_changed(case)
         elif kind == "saveNote":
             note_id = field(body, "id", 100, True) or str(uuid.uuid4())

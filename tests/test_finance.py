@@ -58,6 +58,54 @@ class EvidenceTotalsTest(unittest.TestCase):
         self.assertIn("not an instalment", other["text"])
         self.assertEqual(other["totalPaise"], 0)
 
+    def test_receipt_with_another_reference_stays_unconfirmed(self):
+        from server.finance import add_demo_receipt
+
+        case = seed_case()
+        add_demo_receipt(case, "mismatch")
+
+        def july():
+            return next(t for t in case["transactions"] if t["reference"] == "TVM-G0705")
+
+        def differs():
+            return "Reference differs" in [b["label"] for b in july()["badges"]]
+
+        self.assertEqual((july()["status"], july()["evidence"]), ("possible", []))
+        self.assertTrue(differs())
+        answer = build_answer(case, "Which payment needs a receipt?", use_model=False)
+        section = answer["sections"][0]
+        self.assertEqual(section["transactionIds"], [july()["id"]])
+        self.assertIn("references differ", section["text"])
+        add_demo_receipt(case)
+        self.assertEqual(
+            (july()["status"], july()["documentedCategory"]), ("documented", "repair")
+        )
+        self.assertFalse(differs())
+
+    def test_uploaded_receipt_without_payee_field_is_matched_by_its_text(self):
+        case = seed_case()
+        receipt = {
+            "id": "upload",
+            "name": "upload.txt",
+            "preview": "Malligai Jewellers Reference: OTHER-0705",
+            "lines": [
+                {
+                    "reference": "OTHER-0705",
+                    "amountPaise": 200000,
+                    "date": "2026-07-05",
+                    "category": "gold",
+                    "locator": "Line 1",
+                }
+            ],
+        }
+        case["documents"].append(receipt)
+        reconcile(case)
+        flagged = [t["reference"] for t in case["transactions"] if t["nearMisses"]]
+        self.assertEqual(flagged, ["TVM-G0705"])
+        receipt["preview"] = "Another Shop Reference: OTHER-0705"
+        reconcile(case)
+        self.assertFalse(any(t["nearMisses"] for t in case["transactions"]))
+
     def test_gold_totals_count_documented_instalments_only(self):
         section = build_answer(
             seed_case(), "Show gold scheme payments", use_model=False

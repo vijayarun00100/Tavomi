@@ -32,6 +32,13 @@ RECEIPTS = [
         "gold",
     ),
     ("July repair receipt", "2026-07-05", "TVM-G0705", "Chain clasp repair", "repair"),
+    (
+        "July receipt with another reference",
+        "2026-07-05",
+        "TVM-R0705",
+        "Gold scheme instalment",
+        "gold",
+    ),
 ]
 
 

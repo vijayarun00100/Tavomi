@@ -806,6 +806,7 @@ function Workspace({ api, screen, navigation, children }) {
     return (
       <Composer
         hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
+        isSample={state.isSampleCase}
         voiceProvider={features.voiceProvider}
         question={draft || ""}
         setQuestion={saveDraft}

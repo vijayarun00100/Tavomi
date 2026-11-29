@@ -29,6 +29,7 @@ from .finance import (
     build_answer,
     demo_file,
     mask,
+    next_to_check,
     seed_case,
 )
 from .fixtures import BANK as SAMPLE_STATEMENT
@@ -225,6 +226,7 @@ def view(connection, person, case=None):
             "isDemo": bool(person["demo"]),
             "isSampleCase": sample_case(case),
             "isFamilyArchive": bool(person.get("is_family_archive")),
+            "paymentToCheckId": (next_to_check(case["transactions"]) or {}).get("id"),
             "documents": [{"folderId": None, **doc} for doc in case["documents"]],
             "userName": person["name"],
             "userPicture": None if person["demo"] else person["picture"],

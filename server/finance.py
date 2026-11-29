@@ -553,19 +553,22 @@ def recipient_summary(rows, lang):
     return result
 
 
-def next_evidence_section(matches, key, heading, lang):
-    unresolved = [
-        t for t in matches if t.get("status") in ("possible", "conflict", "family")
-    ]
-    unresolved.sort(
+def next_to_check(rows):
+    """The unresolved payment most worth looking into, or None."""
+    return min(
+        (t for t in rows if t.get("status") in ("possible", "conflict", "family")),
         key=lambda t: (
             t.get("status") != "conflict",
             not might_be_instalment(t),
             t.get("date", ""),
             t["id"],
-        )
+        ),
+        default=None,
     )
-    row = unresolved[0] if unresolved else None
+
+
+def next_evidence_section(matches, key, heading, lang):
+    row = next_to_check(matches)
     if row:
         name = mask(row["name"])
         details = f"{row['date']} · {name} · {inr(row['amountPaise'])}"

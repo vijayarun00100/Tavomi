@@ -47,6 +47,12 @@ const examples = [
   ["arrows", "Recurring payments", "Show me recurring payments"],
   ["wallet", "Debt", "Show me debt repayments"],
 ];
+// The fictional sample's story: find the unexplained payment, then whom to ask.
+const sampleExamples = [
+  ["file", "Needs a receipt", "Which payment needs a receipt?"],
+  ["gold", "Jeweller payments", "Show the jeweller payments breakdown"],
+  ["chat", "Whom to contact", "Whom should I contact about the gold scheme?"],
+];
 function QuestionShortcuts({ items, onAsk, disabled, onComposer = false }) {
   return (
     <View style={{ ...wrap, columnGap: 8, rowGap: 0, marginTop: onComposer ? 8 : 0 }}>
@@ -222,7 +228,9 @@ export function Composer({
   medium,
   compact = false,
   hasRecords = true,
+  isSample = false,
 }) {
+  const shortcuts = isSample ? sampleExamples : examples;
   const input = useRef(null);
   const focusOnMount = useRef(false);
   const [typing, setTyping] = useState(false);
@@ -356,7 +364,7 @@ export function Composer({
           <QuestionEditor input={input} question={question} setQuestion={setQuestion} disabled={disabled}
             canSend={canSend} send={() => { if (canSend) onAsk(question); }} wide={wide} toolbar={toolbar} />
           {feedback && <View style={{ marginTop: 8 }}>{feedback}</View>}
-          {hasRecords && <QuestionShortcuts items={examples} onAsk={onAsk} disabled={disabled} onComposer />}
+          {hasRecords && <QuestionShortcuts items={shortcuts} onAsk={onAsk} disabled={disabled} onComposer />}
         </View>
       </View>
     );
@@ -553,7 +561,7 @@ export function Composer({
         </View>
       </View>
       {hasRecords && (
-        <QuestionShortcuts items={examples.slice(0, wide ? 3 : 2)} onAsk={onAsk} disabled={disabled} />
+        <QuestionShortcuts items={shortcuts.slice(0, wide ? 3 : 2)} onAsk={onAsk} disabled={disabled} />
       )}
     </View>
   );
@@ -685,7 +693,9 @@ export function Overview({
   const sorted = [...txs].sort((a, b) =>
     String(b.date).localeCompare(String(a.date)),
   );
+  // The server picks the same payment its "needs a receipt" answer cites.
   const paymentToCheck =
+    txs.find((t) => t.id === state.paymentToCheckId) ||
     sorted.find((t) => t.status === "conflict") ||
     sorted.find((t) => t.status === "possible");
   const sideBySide = wide && !medium;

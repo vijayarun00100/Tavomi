@@ -552,6 +552,22 @@ class AcceptanceTest(unittest.TestCase):
         self.assertNotIn("changeNote", unrelated)
         self.assertNotIn("_evidenceChanges", self.state())
 
+    def test_payment_to_check_follows_the_needs_a_receipt_answer(self):
+        def check():
+            state = self.state()
+            chosen = next(
+                t
+                for t in state["transactions"]
+                if t["id"] == state["paymentToCheckId"]
+            )
+            cited = self.ask("Which payment needs a receipt?")["sections"][0]
+            self.assertEqual(cited["transactionIds"], [chosen["id"]])
+            return chosen["reference"]
+
+        self.assertEqual(check(), "TVM-G0705")
+        self.act("demoReceipt")
+        self.assertEqual(check(), "TVM-U0517")
+
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {
             "type": "ask",

@@ -93,6 +93,29 @@ class SpeechTest(unittest.TestCase):
         self.assertEqual(features.json()["speechProvider"], "thevoice")
         self.assertNotIn("fictional-speech", features.text)
 
+    def test_tamil_answer_speaks_the_correct_amount_and_date(self):
+        self.answer = self.ask("Which payment needs a receipt?", "ta")
+        self.assertIn("₹2,000", self.answer["summary"])
+        response = self.read()
+        self.assertEqual(response.status_code, 200)
+        parts = response.json()["parts"]
+        self.assertIn("ஜூலை ஐந்தாம் தேதி", " ".join(parts))
+        payment = next(index for index, part in enumerate(parts) if "இரண்டாயிரம் ரூபாய்" in part)
+        self.assertEqual(self.read(part=payment).status_code, 200)
+        self.assertIn("இரண்டாயிரம் ரூபாய்", self.provider.call_args.kwargs["json"]["input"])
+
+    def test_tamil_speech_preserves_paise_and_identifiers(self):
+        text = speech.spoken_text({"language": "ta", "summary": (
+            "5 Jul 2026 · ₹12,500.75 · −₹0.05 · 3 பதிவுகள் · TVM-G0705 · ••••4821"
+        )})
+        self.assertIn("ஜூலை ஐந்தாம் தேதி", text)
+        self.assertIn("பன்னிரண்டாயிரத்து ஐநூறு ரூபாய்", text)
+        self.assertIn("எழுபத்து ஐந்து பைசா", text)
+        self.assertIn("மைனஸ் ஐந்து பைசா", text)
+        self.assertIn("மூன்று பதிவுகள்", text)
+        self.assertIn("TVM-G0705", text)
+        self.assertIn("கடைசி இலக்கங்கள் நான்கு எட்டு இரண்டு ஒன்று", text)
+
     def test_without_a_key_or_with_device_chosen_nothing_is_sent(self):
         for setting in ({"THEVOICE_API_KEY": ""}, {"SPEECH_PROVIDER": "device"}):
             with self.subTest(setting), patch.dict(os.environ, setting):

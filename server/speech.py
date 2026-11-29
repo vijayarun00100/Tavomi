@@ -7,6 +7,7 @@ import re
 import requests
 
 from .services import LANGUAGES, mask
+from .tamil_speech import spoken_numbers
 
 TIMEOUT = (3, 20)  # connect, then read
 # A short first part starts playing sooner; the rest is fetched while it plays.
@@ -26,6 +27,8 @@ def spoken_text(answer):
         section.get("text", "") for section in answer.get("sections", [])
     )
     text = mask(" ".join(filter(None, [answer.get("changeNote"), findings])))
+    if answer.get("language") == "ta":
+        text = spoken_numbers(text)
     text = text.replace(" · ", ", ").replace("•", "")
     return " ".join(text.split())
 

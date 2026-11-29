@@ -24,7 +24,7 @@ const pages = [
   ["Overview", "button", "Start voice input"],
   ["Documents", "button", "Choose a file"],
   ["Transactions", "textbox", "Search transactions"],
-  ["Saved answers", "textbox", "Find a saved answer"],
+  ["Chats", "textbox", "Find a chat"],
   ["Visit notes", "button", "New note"],
 ];
 
@@ -108,10 +108,10 @@ async function runCase(browser, viewport, empty) {
     if (index === 3)
       await (
         empty
-          ? page.getByText("Your saved answers will appear here", {
+          ? page.getByText("Your chats will appear here", {
               exact: true,
             })
-          : button("Reopen Show gold scheme")
+          : button("Open chat Show gold scheme")
       ).waitFor();
     if (index === 4)
       await page

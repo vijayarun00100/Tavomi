@@ -1,7 +1,8 @@
-import React, { useState } from "react";
-import { Linking, TextInput, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Linking, TextInput, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import { TourControl } from "./CaseTour";
+import { useMotionAllowed } from "./Motion";
 import {
   Button,
   C,
@@ -66,12 +67,83 @@ export function answerText(a, state = {}) {
           .join(" · "),
       ];
     });
-    return [s.title, s.text, ...citations].filter(Boolean).join("\n");
+    const documents = (s.citations || []).map((source) =>
+      [files.get(source.documentId) || source.label || "Source record", source.locator]
+        .filter(Boolean).join(" · "),
+    );
+    return [s.title, s.text, ...citations, ...documents].filter(Boolean).join("\n");
   });
   return masked(
     [a.question, sections.length ? "" : a.summary, ...sections]
       .filter(Boolean)
       .join("\n\n"),
+  );
+}
+// A new answer types itself in. The whole text is laid out from the start, so nothing jumps.
+function Typed({ text = "", live }) {
+  const motion = useMotionAllowed();
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (!live || !motion) return;
+    setShown(0);
+    const step = Math.max(2, Math.ceil(text.length / 60));
+    const timer = setInterval(() => {
+      setShown((n) => {
+        if (n + step >= text.length) clearInterval(timer);
+        return n + step;
+      });
+    }, 25);
+    return () => clearInterval(timer);
+  }, [text, live, motion]);
+  if (!live || !motion || shown >= text.length) return <T color={C.text}>{text}</T>;
+  return (
+    <T color={C.text}>
+      {text.slice(0, shown)}
+      <T color="transparent">{text.slice(shown)}</T>
+    </T>
+  );
+}
+function Step({ text, running }) {
+  return (
+    <View style={{ ...row, gap: 8 }}>
+      <View style={{ width: 16, alignItems: "center" }}>
+        {running ? <ActivityIndicator size="small" color={C.accent} /> : <Icon name="check" size={13} color={C.accent} />}
+      </View>
+      <T size={13} color={running ? C.ink : C.muted} style={{ flex: 1 }}>{text}</T>
+    </View>
+  );
+}
+// The question being answered, with what Tavomi is looking at as it goes.
+export function PendingTurn({ progress }) {
+  const steps = progress.steps?.length ? progress.steps : [progress.message];
+  return (
+    <View testID="question-progress" accessibilityLiveRegion="polite" style={[box, { padding: 19, gap: 11 }]}>
+      <View style={{ ...row, gap: 9 }}>
+        <Tile icon="chat" size={32} />
+        <Kicker>WORKING</Kicker>
+      </View>
+      <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>{progress.question}</T>
+      {steps.map((step, i) => (
+        <Step key={i} text={step} running={i === steps.length - 1} />
+      ))}
+    </View>
+  );
+}
+function Trail({ steps }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ gap: 7 }}>
+      <Hit
+        label={(open ? "Hide" : "Show") + " how Tavomi found this"}
+        onPress={() => setOpen(!open)}
+        style={{ ...row, alignSelf: "flex-start", gap: 5, paddingVertical: 4 }}
+      >
+        <Icon name="search" size={14} />
+        <T color={C.accent} size={12} weight="600">How Tavomi found this · {steps.length} steps</T>
+        <Icon name={open ? "down" : "right"} size={12} />
+      </Hit>
+      {open && steps.map((step, i) => <Step key={i} text={step} />)}
+    </View>
   );
 }
 export function Donut({ parts, active, onPick }) {
@@ -180,7 +252,9 @@ export function Answer({
   reading,
   onNote,
   onFile,
+  onRefresh,
   addSampleReceipt,
+  live,
 }) {
   const [expanded, setExpanded] = useState({}),
     [split, setSplit] = useState(null);
@@ -221,7 +295,7 @@ export function Answer({
     <View style={[box, { padding: 19, gap: 15 }]}>
       <View style={{ ...row, gap: 9 }}>
         <Tile icon="chat" size={32} />
-        <Kicker>SAVED ANSWER</Kicker>
+        <Kicker>ANSWER</Kicker>
         <View style={{ flex: 1 }} />
         <T size={11} color={C.muted}>
           {day(a.createdAt, true)}
@@ -231,6 +305,8 @@ export function Answer({
         {a.question}
       </T>
       {a.updated && <Tag label="Updated with new evidence" />}
+      {a.needsReview && <Tag label="Review with new evidence" />}
+      {a.needsReview && <Button kind="quiet" small label="Check again" disabled={busy} onPress={() => onRefresh(a.question)} />}
       {!!a.changeNote && <T color={C.text}>{a.changeNote}</T>}
       {index.has(a.changeIds?.[0]) && (
         <Button
@@ -241,7 +317,8 @@ export function Answer({
           onPress={() => onRow(index.get(a.changeIds[0]))}
         />
       )}
-      {!sections.length && a.summary && <T color={C.text}>{a.summary}</T>}
+      {!!a.steps?.length && <Trail steps={a.steps} />}
+      {!sections.length && a.summary && <Typed text={a.summary} live={live} />}
       {sections.map((s, i) => {
         const items = (s.transactionIds || [])
           .map((id) => index.get(id))
@@ -259,7 +336,11 @@ export function Answer({
             <T size={16} weight="600">
               {s.title}
             </T>
-            <T color={C.text}>{s.text}</T>
+            <Typed text={s.text} live={live} />
+            {(s.citations || []).map((source, index) => (
+              <Button key={index} kind="quiet" small style={{ alignSelf: "flex-start" }} label={["Open " + source.label, source.locator].filter(Boolean).join(" · ")}
+                onPress={() => onFile(source.documentId, source.locator)} />
+            ))}
             {s.offerSampleReceipt && state.isDemo && state.isSampleCase && (
               <Button
                 small
@@ -417,17 +498,29 @@ export function Answer({
     </View>
   );
 }
-export function History({ state, openAnswer }) {
+// Answers saved before chats existed each form their own.
+export const chatOf = (answer) => answer.chatId || answer.id;
+
+export function Chats({ state, openChat, newChat }) {
   const [q, setQ] = useState("");
-  const list = [...(state.answers || [])]
-    .reverse()
-    .filter((a) => a.question?.toLowerCase().includes(q.toLowerCase()));
+  const chats = new Map();
+  for (const a of state.answers || []) {
+    const id = chatOf(a);
+    chats.set(id, [...(chats.get(id) || []), a]);
+  }
+  const latest = (turns) => turns[turns.length - 1].createdAt || "";
+  const list = [...chats]
+    .filter(([, turns]) => turns.some((a) => a.question?.toLowerCase().includes(q.toLowerCase())))
+    .sort(([, a], [, b]) => latest(b).localeCompare(latest(a)));
   return (
-    <Panel title="Financial questions and answers">
-      <TourControl screen="Saved answers">
+    <Panel
+      title="Your chats"
+      action={<Button label="New chat" small icon="plus" onPress={newChat} />}
+    >
+      <TourControl screen="Chats">
         <TextInput
-          accessibilityLabel="Find a saved answer"
-          placeholder="Search saved questions"
+          accessibilityLabel="Find a chat"
+          placeholder="Search your questions"
           placeholderTextColor={C.muted}
           value={q}
           onChangeText={setQ}
@@ -435,11 +528,11 @@ export function History({ state, openAnswer }) {
         />
       </TourControl>
       {list.length ? (
-        list.map((a) => (
+        list.map(([id, turns]) => (
           <Hit
-            label={"Reopen " + a.question}
-            onPress={() => openAnswer(a.id)}
-            key={a.id}
+            label={"Open chat " + turns[0].question}
+            onPress={() => openChat(id)}
+            key={id}
             style={{
               ...row,
               gap: 10,
@@ -450,10 +543,11 @@ export function History({ state, openAnswer }) {
           >
             <Tile icon="chat" size={34} />
             <View style={{ flex: 1, gap: 4 }}>
-              <T weight="600">{a.question}</T>
+              <T weight="600">{turns[0].question}</T>
               <T size={12} color={C.muted}>
-                {day(a.createdAt, true)}
-                {a.updated ? " · Updated with new evidence" : ""}
+                {day(latest(turns), true)}
+                {" · " + turns.length + (turns.length === 1 ? " question" : " questions")}
+                {turns.some((a) => a.updated) ? " · Updated with new evidence" : ""}
               </T>
             </View>
             <Icon name="right" size={15} />
@@ -461,13 +555,11 @@ export function History({ state, openAnswer }) {
         ))
       ) : (
         <Empty
-          title={
-            q ? "No matching answers" : "Your saved answers will appear here"
-          }
+          title={q ? "No matching chats" : "Your chats will appear here"}
           body={
             q
               ? "Try another phrase."
-              : "Ask Tavomi a financial question. Its answer and source references are saved together."
+              : "Ask Tavomi a financial question. The chat and its source links are saved."
           }
           icon="chat"
         />

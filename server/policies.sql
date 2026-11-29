@@ -9,9 +9,10 @@ CREATE OR REPLACE FUNCTION tavomi_actor()
 RETURNS TABLE(user_id uuid, case_id uuid, name text, demo integer, role text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
     SELECT s.user_id,s.case_id,u.name,u.demo,m.role FROM sessions s
-    JOIN users u ON u.id=s.user_id JOIN members m ON (m.case_id,m.user_id)=(s.case_id,s.user_id)
+    JOIN users u ON u.id=s.user_id LEFT JOIN members m ON (m.case_id,m.user_id)=(s.case_id,s.user_id)
     WHERE s.digest=current_setting('tavomi.session_digest',true)
       AND s.expires>extract(epoch FROM statement_timestamp())::bigint
+      AND (s.case_id IS NULL OR m.role IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM family_archive f WHERE f.case_id=s.case_id
           AND (f.owner_id<>s.user_id OR m.role<>'owner' OR s.archive_verified<>1))
 $$;
@@ -55,12 +56,13 @@ BEGIN
             RETURNING id INTO uid;
         IF subject_in IS NOT NULL THEN
             INSERT INTO identities VALUES('https://accounts.google.com',subject_in,uid);
+        ELSE
+            INSERT INTO cases(data) VALUES(metadata_in) RETURNING id INTO cid;
+            INSERT INTO members VALUES(cid,uid,'owner');
+            created := true;
         END IF;
-        INSERT INTO cases(data) VALUES(metadata_in) RETURNING id INTO cid;
-        INSERT INTO members VALUES(cid,uid,'owner');
-        created := true;
     ELSE
-        SELECT m.case_id INTO STRICT cid FROM members m WHERE m.user_id=uid
+        SELECT m.case_id INTO cid FROM members m WHERE m.user_id=uid
         AND NOT EXISTS(SELECT 1 FROM family_archive f WHERE f.case_id=m.case_id)
         ORDER BY (m.role='owner') DESC,m.case_id LIMIT 1;
         UPDATE users SET name=name_in,picture=COALESCE(picture_in,picture) WHERE id=uid;
@@ -96,9 +98,9 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $
 BEGIN
     UPDATE sessions s SET case_id=target FROM tavomi_actor() a
     WHERE s.digest=current_setting('tavomi.session_digest',true)
-    AND EXISTS(SELECT 1 FROM members m LEFT JOIN family_archive f ON f.case_id=m.case_id
+    AND ((target IS NULL AND a.demo=0) OR EXISTS(SELECT 1 FROM members m LEFT JOIN family_archive f ON f.case_id=m.case_id
         WHERE m.user_id=a.user_id AND m.case_id=target
-        AND (f.case_id IS NULL OR (f.owner_id=a.user_id AND m.role='owner' AND s.archive_verified=1)));
+        AND (f.case_id IS NULL OR (f.owner_id=a.user_id AND m.role='owner' AND s.archive_verified=1))));
     RETURN FOUND;
 END $$;
 
@@ -121,7 +123,7 @@ BEGIN
     IF NOT verified_in OR (owner IS NOT NULL AND owner<>uid) THEN
         IF previous_grant=1 THEN
             IF active_id=archive_id THEN
-                SELECT m.case_id INTO STRICT active_id FROM members m WHERE m.user_id=uid AND m.case_id<>archive_id
+                SELECT m.case_id INTO active_id FROM members m WHERE m.user_id=uid AND m.case_id<>archive_id
                 ORDER BY (m.role='owner') DESC,m.case_id LIMIT 1;
             END IF;
             UPDATE sessions SET archive_verified=0,case_id=active_id
@@ -229,10 +231,10 @@ BEGIN
               WHERE n.nspname='public' AND p.proname LIKE 'tavomi\_%' LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,tavomi_api,tavomi_worker',fn);
     END LOOP;
-    FOREACH t IN ARRAY ARRAY['users','identities','cases','members','sessions','history','requests','files','jobs','invites','case_transactions','transaction_sources','family_archive'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','identities','cases','members','sessions','history','requests','files','jobs','invites','case_transactions','transaction_sources','family_archive','evidence_units'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
     END LOOP;
-    FOREACH t IN ARRAY ARRAY['cases','case_transactions','transaction_sources','files'] LOOP
+    FOREACH t IN ARRAY ARRAY['cases','case_transactions','transaction_sources','files','evidence_units'] LOOP
         scope_col := CASE WHEN t='cases' THEN 'id' ELSE 'case_id' END;
         EXECUTE format('DROP POLICY IF EXISTS api_case ON %I',t);
         EXECUTE format('CREATE POLICY api_case ON %I TO tavomi_api USING (%I=(SELECT case_id FROM tavomi_actor())) WITH CHECK (%I=(SELECT case_id FROM tavomi_actor()))',t,scope_col,scope_col);
@@ -266,7 +268,10 @@ GRANT EXECUTE ON FUNCTION tavomi_actor(),tavomi_session_profile(),tavomi_refresh
 GRANT EXECUTE ON FUNCTION tavomi_job_case(),tavomi_claim(text) TO tavomi_worker;
 GRANT SELECT,UPDATE ON cases TO tavomi_api,tavomi_worker;
 GRANT SELECT,INSERT,DELETE ON case_transactions,transaction_sources TO tavomi_api,tavomi_worker;
+GRANT SELECT ON evidence_units TO tavomi_api;
+GRANT SELECT,INSERT,DELETE ON evidence_units TO tavomi_worker;
 GRANT SELECT,INSERT ON files,requests TO tavomi_api;
+GRANT UPDATE(claim,expires,answer_id,activity) ON requests TO tavomi_api;
 GRANT INSERT ON invites,jobs TO tavomi_api;
 GRANT SELECT,INSERT,UPDATE ON history TO tavomi_api;
 REVOKE UPDATE ON jobs FROM tavomi_worker;

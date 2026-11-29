@@ -7,7 +7,11 @@ from contextlib import contextmanager
 from threading import Event, Thread
 
 from . import db
+from .evidence import replace_units
+from .evidence_agent import refresh_agent_answer
 from .finance import NOTED_ROWS, build_answer, change_note, mask, read_upload, reconcile
+from .ingest import recognize
+from .services import ai_config, read_hosted_image
 
 log = logging.getLogger(__name__)
 # Saved answers are revised when next viewed, so a case remembers recent changes.
@@ -54,13 +58,29 @@ def current_answers(connection, user_id, case_id, case):
     prior = []
     for old in answers:
         if old.get("_revision", 0) != revision:
-            new = build_answer(
-                {**case, "answers": prior},
-                old["question"],
-                old.get("language", "en"),
-                selected_ids=old.get("selectedIds"),
-                use_model=False,
-            )
+            if old.get("answerMode") == "agent":
+                new = refresh_agent_answer(old, case)
+                if new is None:
+                    old["needsReview"] = True
+                    old["_revision"] = revision
+                    prior.append(old)
+                    continue
+            else:
+                new = build_answer(
+                    {
+                        **case,
+                        "answers": [
+                            a for a in prior if a.get("chatId") == old.get("chatId")
+                        ]
+                        if old.get("chatId")
+                        else prior,
+                    },
+                    old["question"],
+                    old.get("language", "en"),
+                    selected_ids=old.get("selectedIds"),
+                    use_model=False,
+                    focused=old.get("focusedDocument"),
+                )
             if (new["sections"], new.get("summary")) != (
                 old["sections"],
                 old.get("summary"),
@@ -164,6 +184,21 @@ def extraction_lease(file_id, claim):
         thread.join(timeout=2)
 
 
+def image_reader(methods, index_only):
+    """With a vision model the image is read by it. Local OCR covers everything else."""
+    config = ai_config()
+    started = time.monotonic()
+
+    def read(image, locator):
+        text = None
+        if config and not index_only and time.monotonic() - started < 240:
+            text = read_hosted_image(config, image)
+        methods[locator] = "local" if text is None else "vision"
+        return recognize(image) if text is None else text
+
+    return read
+
+
 def process_one():
     now = int(time.time())
     with db.transaction(True) as connection:
@@ -186,13 +221,25 @@ def process_one():
         if not row:
             return False
         file_id, case_id = str(row["file_id"]), str(row["case_id"])
+        if db.DSN:
+            connection.execute("SELECT set_config('tavomi.job_claim',?,true)", (claim,))
+        index_only = connection.execute(
+            "SELECT index_only FROM jobs WHERE file_id=?", (file_id,)
+        ).fetchone()["index_only"]
+    units = []
+    image_methods = {}
     try:
         if row["attempts"] >= 3:
             raise ValueError("Import exhausted retries")
         with extraction_lease(file_id, claim):
             doc, transactions = read_upload(
-                db.file_path(row["storage_key"]), row["name"], file_id
+                db.file_path(row["storage_key"]),
+                row["name"],
+                file_id,
+                index=units,
+                read_image=image_reader(image_methods, index_only),
             )
+        doc["_imageMethods"] = image_methods
         doc["id"] = file_id
         terminal = "done"
     except Exception as exc:  # noqa: BLE001 - third-party readers have independent exception types
@@ -206,9 +253,11 @@ def process_one():
             "name": mask(row["name"]),
             "kind": "Document",
             "status": "review",
+            "searchCoverage": "review",
+            "_imageMethods": {},
             "detail": "The original is available. Check its format or upload a clearer copy.",
         }
-        transactions, terminal = [], "review"
+        units, transactions, terminal = [], [], "review"
     with db.transaction(True) as connection:
         if db.DSN:
             connection.execute("SELECT set_config('tavomi.job_claim',?,true)", (claim,))
@@ -221,13 +270,31 @@ def process_one():
         if not valid:
             return True
         case, _ = db.read_case(connection, case_id, lock=True)
+        replace_units(connection, case_id, file_id, units)
+        if index_only:
+            doc = {
+                key: doc[key]
+                for key in ("searchCoverage", "unreadableLocations", "_imageMethods")
+                if key in doc
+            }
         case["documents"] = [
-            {**doc, "folderId": item.get("folderId")} if item["id"] == file_id else item
+            (
+                (
+                    {**item, **doc}
+                    if index_only
+                    else {**doc, "folderId": item.get("folderId")}
+                )
+                if item["id"] == file_id
+                else item
+            )
             for item in case["documents"]
         ]
-        case["transactions"].extend(transactions)
-        evidence_changed(case)
-        db.save_case(connection, case_id, case, ledger=True)
+        if index_only:
+            case["_evidenceRevision"] = case.get("_evidenceRevision", 0) + 1
+        else:
+            case["transactions"].extend(transactions)
+            evidence_changed(case)
+        db.save_case(connection, case_id, case, ledger=not index_only)
         updated = connection.execute(
             "UPDATE jobs SET status=?,lease=0 WHERE file_id=? AND claim=? AND status='processing'",
             (terminal, file_id, claim),

@@ -51,6 +51,7 @@ export function useTavomi() {
   const [features,setFeatures]=useState(baseFeatures);
   const voiceProvider=effectiveVoiceProvider(features.voiceProvider);
   const [language,setDisplayLanguage]=useState('en'), [draft,setDraft]=useState('');
+  const [questionProgress, setQuestionProgress] = useState(null);
   const [voiceState,setVoiceState]=useState(idleVoice);
   // Audio callbacks update the meter independently of the workspace render cycle.
   const microphoneLevel = useRef(0);
@@ -73,6 +74,7 @@ export function useTavomi() {
     void discardVoice();
     device.stopSpeech();device.stopRecordingPlayback();
     setDraft('');setCases([]);setState(null);setStage('welcome');setError('');
+    setQuestionProgress(null);
   }, [discardVoice]);
   const handleError = useCallback((e, key) => {
     if (key !== token.current) return;
@@ -113,10 +115,11 @@ export function useTavomi() {
     ++updates.current;
     clearTimeout(draftTimer.current);
     await device.setValue('session',session.token);
-    draftKey.current='draft:'+session.state.userId+':'+session.state.caseId;
-    const saved=await device.getValue(draftKey.current);
+    draftKey.current=session.state.caseId ? 'draft:'+session.state.userId+':'+session.state.caseId : '';
+    const saved=draftKey.current ? await device.getValue(draftKey.current) : '';
     if (!alive.current || generation.current!==nonce) return;
     pendingAsk.current=null;
+    setQuestionProgress(null);
     setDraft(saved||'');setState(session.state);setError('');
     return true;
   },[discardVoice]);
@@ -171,17 +174,45 @@ export function useTavomi() {
     if(alive.current && token.current && data.caseId===activeCase.current){++updates.current;setState(data);return data;}
     throw new Error('The active workspace changed.');
   },[]);
+  const progressId = questionProgress?.requestId;
+  const progressCase = questionProgress?.caseId;
+  useEffect(() => {
+    if (!progressId) return;
+    const controller = new AbortController();
+    const sessionKey = token.current;
+    async function poll() {
+      try {
+        const data = await request(`questions/${encodeURIComponent(progressId)}/progress`,
+          sessionKey, undefined, false, progressCase, controller.signal);
+        if (controller.signal.aborted || token.current !== sessionKey || activeCase.current !== progressCase || !data.activity) return;
+        setQuestionProgress(current => current?.requestId === progressId && current?.caseId === progressCase && current.message !== data.activity
+          ? {...current, message: data.activity, steps: data.steps} : current);
+      } catch (error) {
+        // The question request reports errors. A poll can arrive before its reservation exists.
+        if (error.status === 401 || error.status === 409) return;
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 350);
+    }
+    let timer = setTimeout(poll, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [progressId, progressCase]);
   const act=useCallback((type,payload={})=>run(async key=>{
     let body={...payload,type};
     if(type==='ask'){
       if(isUrgent(body.question))throw new Error('Open Take a Moment for immediate support.');
-      const fingerprint=JSON.stringify([body.question,body.language||language,body.selectedIds||[]]);
+      const fingerprint=JSON.stringify([body.question,body.language||language,body.selectedIds||[],body.focus||{},body.chatId||null]);
       if(!pendingAsk.current || pendingAsk.current.fingerprint!==fingerprint)pendingAsk.current={fingerprint,id:body.requestId||makeId()};
       body={...body,language:body.language||language,requestId:pendingAsk.current.id};
+      setQuestionProgress({requestId: body.requestId, caseId: activeCase.current, chatId: body.chatId, question: body.question, message: 'Checking your records'});
     }
-    const data=await request('action',key,body,false,activeCase.current);
-    if(type==='ask')pendingAsk.current=null;
-    return apply(data);
+    try {
+      const data=await request('action',key,body,false,activeCase.current);
+      if (key !== token.current) throw new Error('The active account changed.');
+      if(type==='ask')pendingAsk.current=null;
+      return apply(data);
+    } finally {
+      if (alive.current && type === 'ask') setQuestionProgress(null);
+    }
   }),[apply,language,run]);
   const upload=useCallback((fictional=false, folderId=null)=>run(async key=>{
     const file=await device.pickDocument();
@@ -336,7 +367,7 @@ export function useTavomi() {
     const sample=(await listCases())?.find(item=>item.isSampleCase);
     if (sample) await openCase(sample.id);
   },[signOut,startDemo,listCases,openCase]);
-  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,
+  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

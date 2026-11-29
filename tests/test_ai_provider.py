@@ -5,6 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
 from requests import Response, Timeout
 
 from server import services
@@ -92,6 +93,30 @@ class AIProviderTest(unittest.TestCase):
             return_value={"status": "incomplete", "output": output},
         ):
             self.assertEqual(services.plan_topics("Gold?", ["gold"]), [])
+
+    def test_vision_uses_configured_model_and_preserves_unreadable_result(self):
+        config = ("gloo", "test-url", "fictional-gloo", "configured-vision-model")
+        response = {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": "UNREADABLE"}],
+                }
+            ],
+        }
+        with (
+            patch("server.services.gloo_vision_models", return_value={config[3]}),
+            patch("server.services.post_json", return_value=response) as post,
+        ):
+            self.assertEqual(
+                services.read_hosted_image(config, Image.new("RGB", (10, 10))), ""
+            )
+        body = post.call_args.args[2]
+        self.assertEqual(body["model"], config[3])
+        image = body["input"][0]["content"][1]
+        self.assertEqual(image["type"], "input_image")
+        self.assertTrue(image["image_url"].startswith("data:image/jpeg;base64,"))
 
     def test_automatic_selection_and_explicit_local_mode(self):
         self.assertIsNone(services.features()["aiProvider"])

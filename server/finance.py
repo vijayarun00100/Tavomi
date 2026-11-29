@@ -19,6 +19,15 @@ NOTED_ROWS = 3
 DEMO_RECEIPTS = {"july": 2, "mismatch": 3}
 # Someone with no particular question yet gets an overview instead of a search.
 UNSURE_WHERE_TO_START = r"(?:don[’']?t|do not) know where to start|not sure where to start|where (?:do|should) I (?:start|begin)|enga start|enga arambikka|எங்கே தொடங்க|எங்கிருந்து ஆரம்பிக்க|कहाँ से शुरू|कहां से शुरू"
+EVIDENCE_REQUEST = r"(?:missing|need(?:s)?|lacks?) (?:an? |the )?(?:supporting |itemised )?(?:receipt|evidence|proof)|(?:receipt|evidence|record|proof).*?(?:missing|to look for|look for next)|what (?:would|could) (?:confirm|prove)|(?:ரசீது|ரசீதை|ஆதாரம்).*?(?:இல்லை|தேட|காணவில்லை)|(?:रसीद|सबूत|प्रमाण).*?(?:गायब|नहीं|ढूंढ|ढूँढ|खोज)"
+GUIDE_REQUEST = r"(?:what|which).*\b(?:take|need|documents?)\b|\bdocuments? (?:for|required|needed)\b|bring|claim|how (?:to|do I).*file|complain|file a case|contact|next step|checklist|prepare.*note|visit note|whom|என்ன.*எடு|ஆவணங்கள்|யாரை|எப்படி|எடுத்து|புகார்|दावा|दस्तावेज|शिकायत|किससे|क्या ले"
+CATEGORY_COMMAND = r"categori[sz]e|classify|(?:label|mark|tag).+\bas\b|வகைப்படுத்த|வகை மாற்ற|श्रेणी बदल|श्रेणी में"
+# Questions about what a file holds, answered from its extracted fields.
+DOCUMENT_NOUN = r"document|file|statement|receipt|payslip|notice|letter|upload|ஆவண|கோப்பு|ரசீது|அறிக்கை|दस्तावे|फ़ाइल|फाइल|रसीद|स्टेटमेंट"
+CONTENT_ASK = r"contain|what (?:kind of |type of |sort of )?(?:document|file) (?:is|was|did)|what(?:'s| is) (?:this|that|the) (?:document|file|statement|receipt)|என்ன ஆவணம்|என்ன கோப்பு|कौन ?सा दस्तावे|क्या दस्तावे|what(?:'s| is| are)? (?:in|inside)|what (?:does|do) .{0,60}(?:say|show|include|have)|summar|what did i (?:upload|add)|tell me about|என்ன இருக்க|என்ன உள்ள|சுருக்க|क्या (?:है|लिखा)|सारांश"
+LARGEST_ASK = r"\b(?:biggest|largest|highest|maximum)\b|மிகப்பெரிய|அதிக தொகை|सबसे बड़|सबसे ज़्यादा|सबसे ज्यादा"
+CHECK_ASK = r"worr|should (?:i|we) (?:check|look|follow)|what (?:to|should (?:i|we)) check|needs? (?:attention|checking|following)|unexplained|suspicious|எதைச் சரிபார்க்க|கவனிக்க வேண்ட|किसकी जाँच|क्या जाँच"
+REFERS_TO_RECORD = r"\b(?:this|that|it)\b|இந்த|இது|அந்த|यह|इस|वह"
 __all__ = [
     "DEMO_RECEIPTS",
     "add_demo_receipt",
@@ -107,7 +116,17 @@ def near_misses(row, documents):
         and item["amountPaise"] == row["amountPaise"]
         and (not item.get("date") or item["date"] == row["date"])
         and same_payee(doc, item, row)
+        and compatible_identity(row, item)
     ]
+
+
+def compatible_identity(row, item):
+    return all(
+        not row.get(key)
+        or not item.get(key)
+        or row[key].casefold() == item[key].casefold()
+        for key in ("holder", "partyId", "name")
+    )
 
 
 def reconcile(state):
@@ -126,6 +145,7 @@ def reconcile(state):
             row["amountPaise"],
             row["date"],
             row["name"].casefold(),
+            row.get("holder", "").casefold(),
         )
         if (
             ref
@@ -158,6 +178,7 @@ def reconcile(state):
                 and (item.get("category") != "salary" or t["direction"] == "credit")
                 and t["amountPaise"] == item["amountPaise"]
                 and (not item.get("date") or t["date"] == item["date"])
+                and compatible_identity(t, item)
             ]
             if len(matches) == 1 and item.get("category") in LABELS:
                 t = matches[0]
@@ -724,7 +745,182 @@ def new_answer(question, lang, summary, sections):
     }
 
 
-def build_answer(state, question, language="en", selected_ids=None, use_model=True):
+def entry_count(lang, count):
+    return local_text(
+        lang,
+        f"{count} entr{'y' if count == 1 else 'ies'}",
+        f"{count} பதிவு{'' if count == 1 else 'கள்'}",
+        f"{count} प्रविष्टि{'' if count == 1 else 'याँ'}",
+    )
+
+
+def money_flow(lang, rows):
+    """Paid and received amounts, leaving out whichever side is empty."""
+    paid = sum(t["amountPaise"] for t in rows if t["direction"] == "debit")
+    received = sum(t["amountPaise"] for t in rows if t["direction"] == "credit")
+    parts = []
+    if paid:
+        value = inr(paid)
+        parts.append(local_text(lang, f"Paid {value}.", f"செலுத்தியது {value}.", f"भुगतान {value}।"))
+    if received:
+        value = inr(received)
+        parts.append(local_text(lang, f"Received {value}.", f"வரவு {value}.", f"प्राप्त {value}।"))
+    return " ".join(parts)
+
+
+def finding(topic, title, text, rows=(), **extra):
+    return {
+        "topic": topic,
+        "title": title,
+        "text": text,
+        "transactionIds": [t["id"] for t in rows][:30],
+        "countedIds": [],
+        "totalPaise": 0,
+        **extra,
+    }
+
+
+def asked_documents(q, documents, focused=None):
+    """The files a question is about: named ones, else the open one, else all."""
+    generic = {"receipt", "statement", "document", "file", "txt", "csv", "pdf", "the"}
+    words = set(re.findall(r"\w+", q.casefold()))
+    named = [
+        d
+        for d in documents
+        if words & (set(re.findall(r"[^\W_]+", d.get("name", "").casefold())) - generic)
+    ]
+    if named:
+        return named
+    if focused and re.search(REFERS_TO_RECORD, q, re.IGNORECASE):
+        return [d for d in documents if d["id"] == focused]
+    return documents
+
+
+def has_fields(doc, rows):
+    return bool(doc.get("lines")) or any(t["documentId"] == doc["id"] for t in rows)
+
+
+def document_finding(doc, rows, lang):
+    """Describe one file from what was extracted, with a link to the original."""
+    own = sorted((t for t in rows if t["documentId"] == doc["id"]), key=lambda t: t["date"])
+    locator = ""
+    if own:
+        locator = own[0]["locator"]
+        first, last = short_date(own[0]["date"]), short_date(own[-1]["date"])
+        names = list(dict.fromkeys(mask(t["name"]) for t in own))
+        listed = ", ".join(names[:4]) + (" …" if len(names) > 4 else "")
+        count = entry_count(lang, len(own))
+        text = " ".join(
+            [
+                local_text(lang, f"Statement with {count}, {first} – {last}.", f"{count} உள்ள அறிக்கை, {first} – {last}.", f"स्टेटमेंट: {count}, {first} – {last}।"),
+                money_flow(lang, own),
+                local_text(lang, f"Names: {listed}.", f"பெயர்கள்: {listed}.", f"नाम: {listed}।"),
+            ]
+        )
+    elif doc.get("lines"):
+        line = doc["lines"][0]
+        locator = line.get("locator", "")
+        value = inr(line["amountPaise"])
+        day = short_date(line.get("date", "")) or "–"
+        reference = mask(line.get("reference", ""))
+        label = LABELS.get(line.get("category"), LABELS["unknown"])
+        text = local_text(
+            lang,
+            f"Receipt for {value}, dated {day}, reference {reference}. Purpose: {label}.",
+            f"{value} ரசீது, தேதி {day}, குறிப்பெண் {reference}. நோக்கம்: {label}.",
+            f"{value} की रसीद, तारीख {day}, संदर्भ {reference}। उद्देश्य: {label}।",
+        )
+        description = mask(line.get("description", ""))
+        if description and description.casefold() != str(line.get("category")):
+            text += f" “{description}”"
+    else:
+        text = local_text(
+            lang,
+            "No payments could be picked out of this file. Open the original to read it.",
+            "இந்தக் கோப்பிலிருந்து பரிவர்த்தனைகளைப் பிரிக்க முடியவில்லை. மூலக் கோப்பைத் திறந்து பாருங்கள்.",
+            "इस फ़ाइल से भुगतान अलग नहीं हो सके। मूल फ़ाइल खोलकर देखें।",
+        )
+        if doc.get("preview"):
+            text += f" “{mask(doc['preview'])[:200]}”"
+    name = mask(doc.get("name", "Source record"))
+    return finding(
+        "documents",
+        name,
+        text,
+        own,
+        citations=[{"documentId": doc["id"], "locator": locator, "label": name}],
+    )
+
+
+def is_document_question(q):
+    return bool(
+        re.search(DOCUMENT_NOUN, q, re.IGNORECASE)
+        and re.search(CONTENT_ASK, q, re.IGNORECASE)
+    )
+
+
+def referenced_rows(q, rows):
+    folded = q.casefold()
+    return [
+        t
+        for t in rows
+        if len(t.get("reference", "")) >= 4 and t["reference"].casefold() in folded
+    ]
+
+
+def largest_finding(q, rows, lang):
+    direction = "credit" if re.search(r"received|income|credit|வரவு|जमा|प्राप्त", q, re.IGNORECASE) else "debit"
+    keys = {key for key, _ in ordered_topics(q) if key in LABELS}
+    pool = [t for t in rows if t["direction"] == direction and (not keys or t["category"] in keys)]
+    title = local_text(lang, "Largest amount", "மிகப்பெரிய தொகை", "सबसे बड़ी रकम")
+    if not pool:
+        return finding("largest", title, format_result(lang, [], 0, "clues"))
+    top = max(t["amountPaise"] for t in pool)
+    tied = [t for t in pool if t["amountPaise"] == top]
+    value = inr(top)
+    listed = "; ".join(f"{short_date(t['date'])} · {mask(t['name'])}" for t in tied[:NOTED_ROWS])
+    if len(tied) > 1:
+        text = local_text(
+            lang,
+            f"{len(tied)} entries share the largest amount, {value}: {listed}.",
+            f"{len(tied)} பதிவுகள் மிகப்பெரிய தொகையான {value}: {listed}.",
+            f"{len(tied)} प्रविष्टियों में सबसे बड़ी रकम {value} है: {listed}।",
+        )
+    else:
+        text = local_text(lang, f"{value}: {listed}.", f"{value}: {listed}.", f"{value}: {listed}।")
+    return finding("largest", title, text, tied)
+
+
+def direct_findings(state, q, lang, focused=None):
+    """Answer the questions that need no topic search, or return None."""
+    documents = state.get("documents", [])
+    rows = state.get("transactions", [])
+    cited = referenced_rows(q, rows)
+    if cited:
+        return [finding("reference", mask(t["name"]), row_purpose(t, lang), [t]) for t in cited[:NOTED_ROWS]]
+    with_reference = [
+        d
+        for d in documents
+        if any(len(i.get("reference", "")) >= 4 and i["reference"].casefold() in q.casefold() for i in d.get("lines", []))
+    ]
+    if with_reference:
+        return [document_finding(d, rows, lang) for d in with_reference[:NOTED_ROWS]]
+    if documents and is_document_question(q):
+        chosen = asked_documents(q, documents, focused)
+        result = [document_finding(d, rows, lang) for d in chosen[:5]]
+        if len(chosen) > 5:
+            more = len(chosen) - 5
+            result.append(finding("documents", local_text(lang, "More files", "மேலும் கோப்புகள்", "और फ़ाइलें"), local_text(lang, f"{more} more files are in Documents.", f"மேலும் {more} கோப்புகள் Documents பகுதியில் உள்ளன.", f"{more} और फ़ाइलें Documents में हैं।")))
+        return result
+    if re.search(LARGEST_ASK, q, re.IGNORECASE):
+        return [largest_finding(q, date_filter(q, rows), lang)]
+    if re.search(CHECK_ASK, q, re.IGNORECASE):
+        heading = local_text(lang, "Check first", "முதலில் சரிபார்க்க", "पहले जाँचें")
+        return [next_evidence_section(rows, "all", heading, lang, documents)]
+    return None
+
+
+def build_answer(state, question, language="en", selected_ids=None, use_model=True, focused=None):
     q = mask(question).strip()[:2000]
     lang = language if language in ("en", "ta", "hi") else "en"
     all_rows = state.get("transactions", [])
@@ -734,6 +930,9 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     )
     previous = [s for s in last.get("sections", []) if s.get("topic") in TOPICS]
     topics = ordered_topics(q)
+    direct = None if selected_ids or re.search(CATEGORY_COMMAND, q, re.IGNORECASE) else direct_findings(state, q, lang, focused)
+    if direct:
+        return new_answer(q, lang, spoken_summary(s["text"] for s in direct), direct)
     if (
         re.search(UNSURE_WHERE_TO_START, q, re.IGNORECASE)
         and not topics
@@ -748,13 +947,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
         sections = starting_sections(all_rows, state.get("documents", []), lang)
         summary = spoken_summary([intro, *(s["text"] for s in sections)])
         return new_answer(q, lang, summary, sections)
-    evidence_request = bool(
-        re.search(
-            r"(?:missing|need(?:s)?|lacks?) (?:an? |the )?(?:supporting |itemised )?(?:receipt|evidence|proof)|(?:receipt|evidence|record|proof).*?(?:missing|to look for|look for next)|what (?:would|could) (?:confirm|prove)|(?:ரசீது|ரசீதை|ஆதாரம்).*?(?:இல்லை|தேட|காணவில்லை)|(?:रसीद|सबूत|प्रमाण).*?(?:गायब|नहीं|ढूंढ|ढूँढ|खोज)",
-            q,
-            re.IGNORECASE,
-        )
-    )
+    evidence_request = bool(re.search(EVIDENCE_REQUEST, q, re.IGNORECASE))
     if use_model and not evidence_request:
         memory = state.get("memory", {})
         remembered = [
@@ -786,13 +979,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
         )
         if i < len(previous):
             topics = [(previous[i].get("topic", "all"), previous[i]["title"])]
-    guides = not evidence_request and bool(
-        re.search(
-            r"(?:what|which).*\b(?:take|need|documents?)\b|\bdocuments? (?:for|required|needed)\b|bring|claim|how (?:to|do I).*file|complain|file a case|contact|next step|checklist|prepare.*note|visit note|whom|என்ன.*எடு|ஆவணங்கள்|யாரை|எப்படி|எடுத்து|புகார்|दावा|दस्तावेज|शिकायत|किससे|क्या ले",
-            q,
-            re.IGNORECASE,
-        )
-    )
+    guides = not evidence_request and bool(re.search(GUIDE_REQUEST, q, re.IGNORECASE))
     bank_guidance = guides and re.search(
         r"bank (?:account|deposit|balance)|(?:at|the) bank|\bSBI\b|State Bank of India|வங்கி|बैंक",
         q,
@@ -1081,11 +1268,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
             "किस भुगतान की जानकारी चाहिए? नाम, तारीख या सोना, कर्ज या लाभांश जैसी श्रेणी बताइए।",
         )
     answer = new_answer(q, lang, summary, sections)
-    category_command = re.search(
-        r"categori[sz]e|classify|(?:label|mark|tag).+\bas\b|வகைப்படுத்த|வகை மாற்ற|श्रेणी बदल|श्रेणी में",
-        q,
-        re.IGNORECASE,
-    )
+    category_command = re.search(CATEGORY_COMMAND, q, re.IGNORECASE)
     if category_command:
         ids = set(selected_ids or [])
         target = next((k for k, _ in reversed(topics) if k in LABELS), None)

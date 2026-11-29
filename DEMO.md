@@ -2,7 +2,7 @@
 
 Appa has died, and the family is going through his records. The bank statement shows three ₹2,000 payments to Malligai Jewellers. May and June have gold scheme receipts. July has none. Was it another instalment?
 
-This walkthrough answers that with the fictional sample case. It takes about five minutes and needs no keys.
+This walkthrough answers that with the fictional sample case. It takes about five minutes and works with or without keys.
 
 ## Before you start
 
@@ -21,11 +21,13 @@ To start again at any point, go to **Case settings → Reset sample**.
 
 **4. Add a receipt that doesn't match.** Go to **Documents → Add receipt with another reference**. Then open the 5 July payment in **Transactions** and select **Reference differs**. The amount is the same, but the reference isn't, so the payment stays unconfirmed.
 
-**5. Add the receipt that does.** In **Saved answers**, reopen the question. Choose **Add July demo receipt**.
+**5. Add the receipt that does.** In **Chats**, open the chat for that question. Choose **Add July demo receipt**.
 
-**6. See the answer change.** Reopen the question once more. It is marked **Updated with new evidence**: July was a repair, not a scheme instalment. **View payment** shows both the statement row and the repair receipt. The answer then moves on to the next open payment, ₹750 to R. Kumar.
+**6. See the answer change.** Open the chat once more. The answer is marked **Updated with new evidence**: July was a repair, not a scheme instalment. **View payment** shows both the statement row and the repair receipt. The answer then moves on to the next open payment, ₹750 to R. Kumar.
 
 ## Keep asking
+
+Follow-up questions typed under an answer stay in that chat. **New chat** starts another one.
 
 | Ask or choose | What you get |
 | --- | --- |
@@ -36,6 +38,9 @@ To start again at any point, go to **Case settings → Reset sample**.
 | “Who received these monthly payments?” | Malligai Jewellers and R. Kumar. R. Kumar's purpose is still unknown. |
 | “Did my father own shares, have insurance or owe anyone money?” | A possible dividend to follow up. No insurance or debt in these records. |
 | “I don't know where to start” | The next open payment, the regular payments and the money received. |
+| “What does the June receipt say?” | The amount, date, reference and purpose, with a link to the file. |
+| “What was the biggest payment?” | The three ₹2,000 jeweller payments. |
+| “Which payments should I be worried about?” | The payment to check first. |
 
 To take the findings with you, choose **Make visit note** under an answer, save it, then **Preview export** in **Visit notes**.
 
@@ -69,6 +74,7 @@ Then ask “Appa account-la insurance payment irukka?”. All three payments are
 - With a Wispr Flow key, Tavomi records and transcribes in the app. Without one, Chrome and Edge use the browser's speech recognition, which sends the audio to the browser's speech service and needs an internet connection.
 - In other browsers, type your question or use an installed Wispr Flow app.
 - **Read aloud** uses the voices installed on your device, so a language may be unavailable.
-- With a Gloo or Groq key, headings can differ slightly. Findings still come from the case records.
+- With a Gloo or Groq key, the model answers every question: it picks from Tavomi's findings and tools, and can quote a document. Without a key, Tavomi's own rules answer. Amounts, dates and source links always come from the records.
+- With a Gloo vision model, uploaded photos and scans are read by it. Without one, they are read on the server.
 
 [Provider settings](README.md#providers-and-private-materials) lists the keys.

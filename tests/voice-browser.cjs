@@ -149,10 +149,22 @@ async function run(viewport) {
     let replyText = "Show gold scheme";
     let replyStatus = 200;
     let holdReply;
+    let holdAnswer;
+    let activeQuestion;
     const recordings = [];
     await page.route("**/*", async (route) => {
       const req = route.request();
       const url = new URL(req.url());
+      if (holdAnswer && url.pathname === "/api/action" && req.postDataJSON()?.type === "ask") {
+        activeQuestion = { id: req.postDataJSON().requestId, headers: req.headers() };
+        await holdAnswer;
+        return route.continue();
+      }
+      if (activeQuestion && url.pathname === `/api/questions/${activeQuestion.id}/progress`) {
+        assert.equal(req.headers().authorization, activeQuestion.headers.authorization);
+        assert.equal(req.headers()["x-tavomi-case"], activeQuestion.headers["x-tavomi-case"]);
+        return route.fulfill({ json: { activity: "Searching for gold scheme records…" } });
+      }
       if (url.pathname === "/api/voice") {
         assert.equal(url.origin, preview.origin);
         assert.equal(req.method(), "POST");
@@ -403,9 +415,21 @@ async function run(viewport) {
     await capture("review");
     await selectLanguage(/English/);
     await input.fill("Show gold scheme and repairs for ABCDE1234F");
+    let releaseAnswer;
+    holdAnswer = new Promise((resolve) => { releaseAnswer = resolve; });
     if (viewport.width < 700) await button("Send question").click();
     else await input.press("Enter");
+    const progress = page.getByTestId("question-progress");
+    try {
+      await progress.filter({ hasText: "Checking your records" }).waitFor();
+      await progress.filter({ hasText: "Searching for gold scheme records…" }).waitFor();
+    } finally {
+      releaseAnswer();
+      holdAnswer = null;
+    }
     await button("Helpful").waitFor();
+    await progress.waitFor({ state: "hidden" });
+    activeQuestion = null;
     assert.equal(asks.length, 1);
     assert.equal(
       await page
@@ -430,9 +454,9 @@ async function run(viewport) {
     await page.reload();
     await openListedWorkspace(page, sampleName);
     if (viewport.width < 700) await button("More").click();
-    await button("Saved answers").click();
+    await button("Chats").click();
     await page
-      .getByRole("button", { name: /^Reopen Show gold scheme/ })
+      .getByRole("button", { name: /^Open chat Show gold scheme/ })
       .click();
     const cleared = page.waitForResponse(
       (response) =>
@@ -610,9 +634,9 @@ async function run(viewport) {
       if (!config.voiceProvider) {
         if (viewport.width < 700)
           await button("More").click();
-        await button("Saved answers").click();
+        await button("Chats").click();
         await page
-          .getByRole("button", { name: /^Reopen Show gold scheme/ })
+          .getByRole("button", { name: /^Open chat Show gold scheme/ })
           .click();
         await start.getByText("Dictate", { exact: true }).waitFor();
         await start.click();
@@ -641,7 +665,7 @@ async function run(viewport) {
     console.log(
       "PASS",
       viewport.width +
-        "px Chromium — always-visible web editor, dictation, Wispr PCM, offline editor, stale provider handling, source-driven levels and reduced motion, review/edit, single send, masked copy, saved feedback and private support routing.",
+        "px Chromium — always-visible web editor, dictation, Wispr PCM, offline editor, stale provider handling, source-driven levels and reduced motion, review/edit, live question progress, single send, masked copy, saved feedback and private support routing.",
     );
   } catch (error) {
     console.error(

@@ -122,6 +122,7 @@ ALIASES = {
         "refno",
     ),
     "party": ("payeeidentifier", "vpa", "upiid", "merchantid"),
+    "holder": ("holder", "accountholder", "accountholdername", "recordholder"),
     "purpose": ("purpose", "category"),
 }
 
@@ -360,6 +361,7 @@ def parse_tables(tables, doc_id, *, balances=None):
                 "id": str(uuid5(NAMESPACE_URL, doc_id + "/" + locator)),
                 "date": rawday,
                 "name": name[:220],
+                "holder": mask(get("holder")).strip()[:120],
                 "description": name[:400],
                 "amountPaise": abs(amount),
                 "direction": direction,
@@ -399,7 +401,51 @@ def recognize(image):
     return pytesseract.image_to_string(image, lang=languages, timeout=20)
 
 
-def content(path, extension):
+# A date followed by an amount on one line: a payment row.
+PAYMENT_ROW = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{2,4})\b.*?\b\d[\d,]*(?:\.\d{2})?\b"
+)
+
+
+def scanned_region(page):
+    """Find a substantial raster region even when the page has a text header."""
+    regions = []
+    for image in page.images:
+        left, top = max(0, image["x0"]), max(0, image["top"])
+        right, bottom = min(page.width, image["x1"]), min(page.height, image["bottom"])
+        if (
+            left < right
+            and top < bottom
+            and (right - left) * (bottom - top) >= page.width * page.height / 8
+        ):
+            regions.append((left, top, right, bottom))
+    if regions:
+        left, top, right, bottom = zip(*regions)
+        return min(left), min(top), max(right), max(bottom)
+    return None
+
+
+def read_pdf_image(path, number, page, region, read_image):
+    import pypdfium2 as pdfium
+
+    with pdfium.PdfDocument(str(path)) as document:
+        size = max(page.width, page.height)
+        image = document[number - 1].render(scale=min(1.7, 3500 / size)).to_pil()
+        if region:
+            image = image.crop(
+                tuple(
+                    round(value * scale)
+                    for value, scale in zip(
+                        region,
+                        (image.width / page.width, image.height / page.height) * 2,
+                    )
+                )
+            )
+        return read_image(image, f"Page {number}")
+
+
+def content(path, extension, read_image=None, unreadable=None):
+    read_image = read_image or (lambda image, _locator: recognize(image))
     tables, pieces = [], []
     if extension in (".xlsx", ".xlsm"):
         import openpyxl
@@ -444,17 +490,29 @@ def content(path, extension):
         tables = [("Sheet 1", list(csv.reader(io.StringIO(text), dialect=dialect)))]
     elif extension == ".pdf":
         import pdfplumber
-        import pypdfium2 as pdfium
-
         with pdfplumber.open(path) as pdf:
             if len(pdf.pages) > 60:
                 raise ValueError("Split PDFs into at most 60 pages per upload.")
             for i, page in enumerate(pdf.pages, 1):
                 text = page.extract_text() or ""
-                if len(text.strip()) < 12:
-                    with pdfium.PdfDocument(str(path)) as scan:
-                        rendered = scan[i - 1].render(scale=1.7).to_pil()
-                        text = recognize(rendered)
+                region = scanned_region(page)
+                # When the text layer over a picture already holds the payment rows (a
+                # searchable scan, a watermark), reading the picture would count them twice.
+                if region and PAYMENT_ROW.search(page.crop(region).extract_text() or ""):
+                    region = None
+                if region or len(text.strip()) < 12:
+                    try:
+                        extracted = read_pdf_image(path, i, page, region, read_image)
+                    except (OSError, RuntimeError, ValueError):
+                        if unreadable is None:
+                            raise
+                        extracted = ""
+                    if extracted.strip():
+                        text = "\n".join(
+                            part for part in (text, extracted) if part.strip()
+                        )
+                    elif unreadable is not None:
+                        unreadable.append(f"Page {i}")
                 pieces.append((f"Page {i}", text))
                 for j, t in enumerate(page.extract_tables(), 1):
                     tables.append((f"Page {i}, table {j}", t))
@@ -486,7 +544,18 @@ def content(path, extension):
         from PIL import Image
 
         with Image.open(path) as image:
-            pieces = [("Image 1", recognize(image))]
+            for frame in range(min(getattr(image, "n_frames", 1), 60)):
+                image.seek(frame)
+                locator = f"Image {frame + 1}"
+                try:
+                    text = read_image(image, locator)
+                except (OSError, RuntimeError, ValueError):
+                    if unreadable is None:
+                        raise
+                    text = ""
+                if not text.strip() and unreadable is not None:
+                    unreadable.append(locator)
+                pieces.append((locator, text))
     elif extension == ".txt":
         pieces = [("Document", path.read_text(encoding="utf-8-sig"))]
     else:
@@ -494,11 +563,17 @@ def content(path, extension):
     return tables, pieces
 
 
-def read_upload(path, name, document_id):
+def read_upload(path, name, document_id, *, index=None, read_image=None):
     path = Path(path)
     if path.stat().st_size > 20_000_000:
         raise ValueError("The maximum document size is 20 MB.")
-    tables, pieces = content(path, Path(name).suffix.lower())
+    unreadable = [] if index is not None else None
+    tables, pieces = content(path, Path(name).suffix.lower(), read_image, unreadable)
+    complete_index = True
+    if index is not None:
+        from .evidence import masked_units
+
+        complete_index = masked_units(tables, pieces, index)
     # PDF statements with text columns but no drawn grid can still contain a delimited table.
     for loc, text in pieces:
         lines = [l for l in text.splitlines() if l.strip()]
@@ -534,6 +609,14 @@ def read_upload(path, name, document_id):
     }
     if failures:
         doc["detail"] += f" · {failures} row(s) need review"
+    if unreadable is not None:
+        doc["searchCoverage"] = (
+            "partial"
+            if unreadable or not complete_index
+            else "ready" if index else "review"
+        )
+        if unreadable:
+            doc["unreadableLocations"] = unreadable
     if balances and balances.headers and balances.markers:
         detail, mismatch = balances.result(tables[0][0], txns, failures)
         doc["detail"] += " · " + detail
@@ -621,6 +704,12 @@ def read_upload(path, name, document_id):
                 status="ready",
                 detail="Payment reference and purpose extracted",
             )
+            holder = re.search(
+                r"(?im)^\s*(?:account holder|record holder|policyholder)\s*:\s*(.+)$",
+                all_text,
+            )
+            if holder:
+                doc["lines"][0]["holder"] = mask(holder[1].strip())[:120]
         else:
             doc["detail"] = (
                 "Review the original. A reliable transaction or receipt match could not be extracted."

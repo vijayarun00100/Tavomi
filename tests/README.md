@@ -34,12 +34,12 @@ Missing and stale configuration fixtures, in a browser without speech recognitio
 
 ## Guided case tour in Chromium
 
-With the same local preview and Playwright setup, run `node tests/tour-browser.cjs http://127.0.0.1:5173`. The desktop run creates an isolated fictional case with a saved answer and visit note. The phone run simulates the Google credential callback and opens an empty workspace backed by a real local guest session. It verifies that signing out returns to Welcome and revokes that session. Both check all five page targets, replay, exit destinations, responsive resizing, and whether the tour changes any case records. Set `TAVOMI_TOUR_SCREENSHOTS` to a directory to capture each step at both screen sizes.
+With the same local preview and Playwright setup, run `node tests/tour-browser.cjs http://127.0.0.1:5173`. The desktop run creates an isolated fictional case with a chat and visit note. The phone run simulates the Google credential callback and opens an empty workspace backed by a real local guest session. It verifies that signing out returns to Welcome and revokes that session. Both check all five page targets, replay, exit destinations, responsive resizing, and whether the tour changes any case records. Set `TAVOMI_TOUR_SCREENSHOTS` to a directory to capture each step at both screen sizes.
 
 
 ## Sample story, demo receipts and reset
 
-Run `node tests/sample-story-browser.cjs http://127.0.0.1:5173` against a local preview with its API running. At 1366 and 390 pixels with reduced motion, it follows the fictional sample as a first visitor would: the overview shortcuts and payment to check, the answer asking for a receipt, a receipt with another reference that stays unconfirmed, the July receipt with its change note on the saved answer, and Reset sample. When the server has no speech key it also checks browser dictation with a stand-in recognizer (review before sending, cancel, and the audio notice) and the Dictate hint in a browser without recognition. It fails on any browser console error. Set `TAVOMI_DEMO_SCREENSHOTS` to a directory to capture each step.
+Run `node tests/sample-story-browser.cjs http://127.0.0.1:5173` against a local preview with its API running. At 1366 and 390 pixels with reduced motion, it follows the fictional sample as a first visitor would: the overview shortcuts and payment to check, the answer asking for a receipt, a receipt with another reference that stays unconfirmed, the July receipt with its change note in its chat, a follow-up and a new chat, and Reset sample. When the server has no speech key it also checks browser dictation with a stand-in recognizer (review before sending, cancel, and the audio notice) and the Dictate hint in a browser without recognition. It fails on any browser console error. Set `TAVOMI_DEMO_SCREENSHOTS` to a directory to capture each step.
 
 ## Welcome, workspaces and document reader
 

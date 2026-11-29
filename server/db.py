@@ -29,6 +29,13 @@ class Database:
             query.replace("?", "%s") if DSN else query, params
         )
 
+    def executemany(self, query, rows):
+        if DSN:
+            with self.connection.cursor() as cursor:
+                cursor.executemany(query.replace("?", "%s"), rows)
+        else:
+            self.connection.executemany(query, rows)
+
 
 @contextmanager
 def transaction(write=False):
@@ -66,10 +73,10 @@ def init(role="tavomi_api"):
                 raise RuntimeError(
                     "Use the restricted PostgreSQL runtime login for this service."
                 )
-            if not db.execute("""SELECT bool_and(row_security_active(table_name::regclass)) AS protected
-                    FROM unnest(ARRAY['cases','files','jobs','case_transactions','transaction_sources','history','requests','family_archive']) AS table_name""").fetchone()[
-                "protected"
-            ]:
+            if not db.execute(
+                """SELECT bool_and(row_security_active(table_name::regclass)) AS protected
+                    FROM unnest(ARRAY['cases','files','jobs','case_transactions','transaction_sources','history','requests','family_archive','evidence_units']) AS table_name"""
+            ).fetchone()["protected"]:
                 raise RuntimeError(
                     "PostgreSQL row-level security must apply to all case tables."
                 )
@@ -77,7 +84,7 @@ def init(role="tavomi_api"):
                 db.execute(
                     "SELECT MAX(version) AS version FROM tavomi_schema"
                 ).fetchone()["version"]
-                != 4
+                != 7
             ):
                 raise RuntimeError(
                     "Run the Tavomi database migration before starting the service."
@@ -90,18 +97,20 @@ def migrate():
     FILES.mkdir(mode=0o700, parents=True, exist_ok=True)
     ident = "UUID" if DSN else "TEXT"
     uuid_key = f"{ident} PRIMARY KEY DEFAULT (gen_random_uuid())"
+    sessions = f"sessions (digest TEXT PRIMARY KEY, user_id {ident} NOT NULL REFERENCES users(id), case_id {ident} REFERENCES cases(id), expires BIGINT NOT NULL)"
     tables = [
         f"users (id {uuid_key}, name TEXT NOT NULL, demo INTEGER NOT NULL)",
         f"identities (issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id {ident} NOT NULL REFERENCES users(id), PRIMARY KEY(issuer,subject))",
         f"cases (id {uuid_key}, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1)",
         f"members (case_id {ident} REFERENCES cases(id), user_id {ident} REFERENCES users(id), role TEXT NOT NULL, PRIMARY KEY(case_id,user_id))",
-        f"sessions (digest TEXT PRIMARY KEY, user_id {ident} NOT NULL REFERENCES users(id), case_id {ident} NOT NULL REFERENCES cases(id), expires BIGINT NOT NULL)",
+        sessions,
         f"history (case_id {ident} REFERENCES cases(id), user_id {ident} REFERENCES users(id), data TEXT NOT NULL, PRIMARY KEY(case_id,user_id))",
         f"requests (case_id {ident} REFERENCES cases(id), user_id {ident} REFERENCES users(id), key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(case_id,user_id,key))",
         f"files (id {ident} PRIMARY KEY, case_id {ident} NOT NULL REFERENCES cases(id), uploader {ident} NOT NULL REFERENCES users(id), name TEXT NOT NULL, storage_key TEXT NOT NULL, checksum TEXT NOT NULL, bytes BIGINT NOT NULL, UNIQUE(case_id,checksum))",
         f"jobs (file_id {ident} PRIMARY KEY REFERENCES files(id), status TEXT NOT NULL, lease BIGINT NOT NULL DEFAULT 0, claim TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0)",
         f"case_transactions (case_id {ident} NOT NULL REFERENCES cases(id), id TEXT NOT NULL, position INTEGER NOT NULL, txn_date TEXT NOT NULL, amount_paise BIGINT NOT NULL CHECK(amount_paise>=0), direction TEXT NOT NULL CHECK(direction IN ('debit','credit')), category TEXT NOT NULL, document_id TEXT NOT NULL, locator TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(case_id,id))",
         f"transaction_sources (case_id {ident} NOT NULL, transaction_id TEXT NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, document_id TEXT NOT NULL, locator TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(case_id,transaction_id,kind,position), FOREIGN KEY(case_id,transaction_id) REFERENCES case_transactions(case_id,id) ON DELETE CASCADE)",
+        f"evidence_units (case_id {ident} NOT NULL REFERENCES cases(id) ON DELETE CASCADE, document_id TEXT NOT NULL, position INTEGER NOT NULL, locator TEXT NOT NULL, text TEXT NOT NULL, search_text TEXT NOT NULL, PRIMARY KEY(case_id,document_id,position))",
         "tavomi_schema (version INTEGER PRIMARY KEY)",
         f"invites (digest TEXT PRIMARY KEY, case_id {ident} REFERENCES cases(id), expires BIGINT NOT NULL)",
         f"family_archive (slot INTEGER PRIMARY KEY CHECK(slot=1), case_id {ident} UNIQUE NOT NULL REFERENCES cases(id), owner_id {ident} NOT NULL REFERENCES users(id))",
@@ -142,6 +151,38 @@ def migrate():
             db.execute(
                 "ALTER TABLE sessions ADD COLUMN archive_verified INTEGER NOT NULL DEFAULT 0"
             )
+        if not db.execute("SELECT 1 FROM tavomi_schema WHERE version=5").fetchone():
+            db.execute(
+                "ALTER TABLE jobs ADD COLUMN index_only INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execute("ALTER TABLE requests ADD COLUMN claim TEXT NOT NULL DEFAULT ''")
+            db.execute(
+                "ALTER TABLE requests ADD COLUMN expires BIGINT NOT NULL DEFAULT 0"
+            )
+            db.execute(
+                "ALTER TABLE requests ADD COLUMN answer_id TEXT NOT NULL DEFAULT ''"
+            )
+            db.execute(
+                """UPDATE jobs SET index_only=1,status='queued',lease=0,claim='',attempts=0
+                       WHERE status IN ('done','review')"""
+            )
+            db.execute("INSERT INTO tavomi_schema(version) VALUES(5)")
+        if not db.execute("SELECT 1 FROM tavomi_schema WHERE version=6").fetchone():
+            db.execute(
+                "ALTER TABLE requests ADD COLUMN activity TEXT NOT NULL DEFAULT ''"
+            )
+            db.execute("INSERT INTO tavomi_schema(version) VALUES(6)")
+        if not db.execute("SELECT 1 FROM tavomi_schema WHERE version=7").fetchone():
+            if DSN:
+                db.execute("ALTER TABLE sessions ALTER COLUMN case_id DROP NOT NULL")
+            elif any(column["name"] == "case_id" and column["notnull"] for column in db.execute("PRAGMA table_info(sessions)")):
+                db.execute("ALTER TABLE sessions RENAME TO sessions_with_case")
+                db.execute("CREATE TABLE " + sessions)
+                db.execute("ALTER TABLE sessions ADD COLUMN archive_verified INTEGER NOT NULL DEFAULT 0")
+                db.execute("""INSERT INTO sessions(digest,user_id,case_id,expires,archive_verified)
+                              SELECT digest,user_id,case_id,expires,archive_verified FROM sessions_with_case""")
+                db.execute("DROP TABLE sessions_with_case")
+            db.execute("INSERT INTO tavomi_schema(version) VALUES(7)")
         if not DSN:
             for event in ("INSERT", "UPDATE"):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS family_member_{event}
@@ -514,11 +555,12 @@ def archive_access(db, session_digest, subject, verified):
     if not verified or (archive and archive["owner_id"] != uid):
         if actor["archive_verified"]:
             if archive and archive["case_id"] == cid:
-                cid = db.execute(
+                remaining = db.execute(
                     """SELECT case_id FROM members WHERE user_id=? AND case_id<>?
                     ORDER BY (role='owner') DESC,case_id LIMIT 1""",
                     (uid, cid),
-                ).fetchone()["case_id"]
+                ).fetchone()
+                cid = remaining["case_id"] if remaining else None
             db.execute(
                 "UPDATE sessions SET archive_verified=0,case_id=? WHERE digest=?",
                 (cid, session_digest),

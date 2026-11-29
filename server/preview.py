@@ -24,23 +24,26 @@ MAX_PIXELS = 24_000_000
 _render_slots = threading.BoundedSemaphore(2)
 
 
-def preview_original(original, page, sheet, locator):
+def preview_original(original, page, sheet, locator, indexed_text=None):
     """The calling route resolves membership and returns the same source as original download."""
     from fastapi.responses import FileResponse
 
     if not isinstance(original, FileResponse):
         if original.media_type == "application/pdf":
             # Generated private PDFs use the same isolated renderer as uploaded files.
-            with tempfile.NamedTemporaryFile(suffix=".pdf") as file:
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as file:
                 file.write(original.body)
-                file.flush()
-                return preview_file_path(file.name, page, sheet, locator)
+                temporary = Path(file.name)
+            try:
+                return preview_file_path(temporary, page, sheet, locator)
+            finally:
+                temporary.unlink(missing_ok=True)
         extension = ".csv" if original.media_type == "text/csv" else ".txt"
         return read_preview(original.body, extension, page, sheet, locator)
-    return preview_file_path(original.path, page, sheet, locator)
+    return preview_file_path(original.path, page, sheet, locator, indexed_text)
 
 
-def preview_file_path(path, page, sheet, locator):
+def preview_file_path(path, page, sheet, locator, indexed_text=None):
     from fastapi import HTTPException
 
     # PDFium needs process isolation from other concurrent renders and the ingestion worker.
@@ -54,6 +57,7 @@ def preview_file_path(path, page, sheet, locator):
                 "page": page,
                 "sheet": sheet,
                 "locator": locator,
+                "indexedText": indexed_text,
             }
         )
         result = subprocess.run(
@@ -157,7 +161,7 @@ def source_text(source):
 
 
 def workbook(source, extension, page, sheet, locator):
-    if extension == ".xlsx":
+    if extension in (".xlsx", ".xlsm"):
         import openpyxl
 
         from .ingest import check_archive
@@ -250,7 +254,7 @@ def word(source, extension, page, sheet, locator):
     )
 
 
-def visual(image, page, count, text="", unit="Page"):
+def visual(image, page, count, text="", unit="Page", *, indexed_text=None):
     from PIL import Image
 
     from .ingest import recognize
@@ -263,8 +267,10 @@ def visual(image, page, count, text="", unit="Page"):
         image = canvas
     elif image.mode != "RGB":
         image = image.convert("RGB")
-    ocr = not text.strip()
-    if ocr:
+    ocr = indexed_text is not None or not text.strip()
+    if indexed_text is not None:
+        text = indexed_text
+    elif ocr:
         try:
             text = recognize(image)
         except (OSError, RuntimeError, ValueError):
@@ -288,7 +294,7 @@ def visual(image, page, count, text="", unit="Page"):
     }
 
 
-def read_preview(source, extension, page, sheet, locator):
+def read_preview(source, extension, page, sheet, locator, indexed_text=None):
     if extension == ".csv":
         text = source_text(source)
         try:
@@ -307,7 +313,7 @@ def read_preview(source, extension, page, sheet, locator):
         return row_page(
             ([l.rstrip("\n")] for l in lines), [], 1, page, locator, "text", "Line"
         )
-    if extension in (".xlsx", ".xls"):
+    if extension in (".xlsx", ".xlsm", ".xls"):
         return workbook(source, extension, page, sheet, locator)
     if extension in (".docx", ".doc"):
         return word(source, extension, page, sheet, locator)
@@ -334,7 +340,13 @@ def read_preview(source, extension, page, sheet, locator):
                         )
                     finally:
                         textpage.close()
-                    return visual(bitmap.to_pil(), number, len(doc), text)
+                    return visual(
+                        bitmap.to_pil(),
+                        number,
+                        len(doc),
+                        text,
+                        indexed_text=indexed_text,
+                    )
                 finally:
                     bitmap.close()
     if extension in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
@@ -349,7 +361,13 @@ def read_preview(source, extension, page, sheet, locator):
                     "kind": "unavailable",
                     "notice": "This scan is too large to preview. Upload a smaller image.",
                 }
-            return visual(ImageOps.exif_transpose(image), number, count, unit="Image")
+            return visual(
+                ImageOps.exif_transpose(image),
+                number,
+                count,
+                unit="Image",
+                indexed_text=indexed_text,
+            )
     return {"kind": "unavailable", "notice": "This file format has no in-app preview."}
 
 
@@ -370,6 +388,7 @@ if __name__ == "__main__":
                 options["page"],
                 options["sheet"],
                 options["locator"],
+                options.get("indexedText"),
             )
         )
     )

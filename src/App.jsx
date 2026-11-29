@@ -61,7 +61,9 @@ import {
 import {
   Answer,
   ExportPreview,
-  History,
+  Chats,
+  PendingTurn,
+  chatOf,
   NoteEditor,
   Notes,
   answerText,
@@ -77,7 +79,7 @@ const primary = [
   ["Overview", "grid"],
   ["Documents", "folder"],
   ["Transactions", "arrows"],
-  ["Saved answers", "chat"],
+  ["Chats", "chat"],
   ["Visit notes", "note"],
 ];
 const secondary = [
@@ -98,17 +100,14 @@ const meta = {
     "Transactions",
     "Explore payments, select entries and trace the amounts back to a source.",
   ],
-  "Saved answers": [
-    "Saved answers",
-    "Reopen a financial question and the records behind its answer.",
-  ],
+  Chats: ["Chats", "Open a chat to keep asking, or start a new one."],
   "Visit notes": [
     "Visit notes",
     "Prepare for a conversation with a bank, insurer or jeweller.",
   ],
   "Ask Tavomi": [
     "Ask Tavomi",
-    "Review findings, check the evidence or ask a follow-up question.",
+    "Keep asking in this chat. Every answer stays linked to its records.",
   ],
   "Case settings": [
     "Case settings",
@@ -251,7 +250,7 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
               name={n}
               icon={i}
               selected={
-                screen === n || (screen === "Ask Tavomi" && n === "Saved answers")
+                screen === n || (screen === "Ask Tavomi" && n === "Chats")
               }
               go={go}
             />
@@ -451,7 +450,7 @@ function WorkspaceGate({ screen, navigation, children }) {
   // The hook publishes failures to the active screen. Event handlers should settle on cancellation.
   const handle = task => (...args) => task(...args).catch(() => null);
   if (!api.ready) return <OpeningApp />;
-  if (api.stage === "workspace" && api.state) {
+  if (api.stage === "workspace" && api.state?.caseId) {
     return <Workspace key={api.state.userId + ":" + api.state.caseId}
       api={api} screen={screen} navigation={navigation}>{children}</Workspace>;
   }
@@ -513,7 +512,7 @@ function Workspace({ api, screen, navigation, children }) {
   const [photoRevision, setPhotoRevision] = useState(0);
   const [modal, setModal] = useState(null),
     [tourIndex, setTourIndex] = useState(null),
-    [answerId, setAnswerId] = useState(null),
+    [chatId, setChatId] = useState(null),
     [selected, setSelected] = useState([]),
     [notice, setNotice] = useState(""),
     [reading, setReading] = useState(null),
@@ -528,6 +527,10 @@ function Workspace({ api, screen, navigation, children }) {
     focusRecordingControls = useRef(false),
     spokenDraft = useRef(""),
     pendingAsk = useRef(null),
+    recordFocus = useRef(null),
+    threadTop = useRef(0),
+    shownTurn = useRef(null),
+    freshAnswer = useRef(null),
     withRequest = useRef(false),
     firstCase = useRef(null);
   const busyRef = useRef(busy);
@@ -535,13 +538,16 @@ function Workspace({ api, screen, navigation, children }) {
   draftRef.current = draft || "";
   const close = () => setModal(null);
   useEffect(() => {
+    // An answer types in only the first time it is seen.
+    if (screen !== "Ask Tavomi") freshAnswer.current = null;
+    shownTurn.current = null;
     scroll.current?.scrollTo({ y: 0, animated: false });
     if (tourIndex === null && focusAfterTour.current) {
       focusAfterTour.current = false;
       const frame = requestAnimationFrame(() => focusTourHeading(pageHeading.current));
       return () => cancelAnimationFrame(frame);
     }
-  }, [screen, answerId, tourIndex]);
+  }, [screen, chatId, tourIndex]);
   useEffect(() => {
     if (!notice) return;
     const id = setTimeout(() => setNotice(""), 6500);
@@ -553,8 +559,9 @@ function Workspace({ api, screen, navigation, children }) {
       tourOrigin.current = null;
       setTourIndex(null);
       spokenDraft.current = "";
-      setAnswerId(null);
+      setChatId(null);
       setSelected([]);
+      recordFocus.current = null;
       firstCase.current = state.caseId;
     }
   }, [state?.caseId]);
@@ -644,10 +651,14 @@ function Workspace({ api, screen, navigation, children }) {
     return run(() => act(type, payload));
   }
   function rowDetail(t) {
+    recordFocus.current = {transactionId: t.id};
     setModal({ type: "row", id: t.id });
   }
   function fileDetail(d, locator) {
-    if (d) setModal({ type: "file", id: d.id, locator });
+    if (d) {
+      recordFocus.current = {documentId: d.id};
+      setModal({ type: "file", id: d.id, locator });
+    }
   }
   function findFile(id, locator) {
     const doc = state.documents?.find((d) => d.id === id);
@@ -710,12 +721,13 @@ function Workspace({ api, screen, navigation, children }) {
       await addDocument();
       return;
     }
-    const currentAnswer =
-      (screen === "Ask Tavomi" &&
-        state.answers?.find((a) => a.id === answerId)) ||
-      state.answers?.[state.answers.length - 1];
+    // Only the chat view continues a chat. Asking from anywhere else starts one.
+    const inChat = screen === "Ask Tavomi" && Boolean(chatId);
+    const thread = inChat ? chatTurns() : [];
+    const lastTurn = thread[thread.length - 1];
+    const currentAnswer = lastTurn || state.answers?.[state.answers.length - 1];
     const receipts = receiptCommand(question, state);
-    if (receipts) {
+    if (receipts && (receipts.length || !features.aiProvider || state.isSampleCase)) {
       if (draftRef.current.trim() === question) saveDraft("");
       if (receipts.length === 1) fileDetail(receipts[0].doc,receipts[0].locator);
       else setModal({type:"receiptChoices",receipts});
@@ -732,32 +744,37 @@ function Workspace({ api, screen, navigation, children }) {
       if (await applyProposal(currentAnswer.proposedAction)) saveDraft("");
       return;
     }
-    const args = JSON.stringify([question, language, selected]);
-    if (pendingAsk.current?.args !== args)
-      pendingAsk.current = {
-        args,
-        id:
-          "q-" +
-          Date.now().toString(36) +
-          "-" +
-          Math.random().toString(36).slice(2),
-      };
+    // The opened payment or file joins the question only when the words point at it.
+    const pointed = recordFocus.current && /\b(this|that|it)\b|இந்த|இது|அந்த|यह|इस|वह/iu.test(question);
+    const focus = pointed ? recordFocus.current : lastTurn ? {answerId: lastTurn.id} : {};
+    const args = JSON.stringify([question, language, selected, focus, inChat ? chatId : null]);
+    if (pendingAsk.current?.args !== args) {
+      const unique = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      pendingAsk.current = {args, id: "q-" + unique, chat: inChat ? chatId : "chat-" + unique};
+    }
     withRequest.current = true;
+    // Show the question and its progress in the chat at once.
+    setChatId(pendingAsk.current.chat);
+    move("Ask Tavomi");
     try {
       const next = await doAct("ask", {
         question,
         language,
         selectedIds: selected,
+        focus,
+        chatId: pendingAsk.current.chat,
         requestId: pendingAsk.current.id,
       });
       if (next?.answers?.length) {
         pendingAsk.current = null;
-        setAnswerId(next.answers[next.answers.length - 1].id);
+        const saved = next.answers.find((a) => a.id === next.answerId) || next.answers[next.answers.length - 1];
+        freshAnswer.current = saved.id;
+        setChatId(chatOf(saved));
+        recordFocus.current = null;
         if (draftRef.current.trim() === question) saveDraft("");
-        move("Ask Tavomi");
         if (spokenDraft.current && question === spokenDraft.current) {
           spokenDraft.current = "";
-          void onRead(next.answers[next.answers.length - 1]);
+          void onRead(saved);
         }
       }
     } finally {
@@ -815,63 +832,106 @@ function Workspace({ api, screen, navigation, children }) {
   function composer(compact) {
     return (
       <Composer
-        hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
-        isSample={state.isSampleCase}
-        voiceProvider={api.voiceProvider}
-        question={draft || ""}
-        setQuestion={saveDraft}
-        onAsk={onAsk}
-        onVoice={onVoice}
-        onPrepareExternalVoice={silence}
-        voice={voice || {}}
-        busy={busy}
-        language={language}
-        chooseLanguage={() => setModal({ type: "language" })}
-        wide={wide}
-        medium={medium}
-        compact={compact}
+          hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
+          isSample={state.isSampleCase}
+          voiceProvider={api.voiceProvider}
+          question={draft || ""}
+          setQuestion={saveDraft}
+          onAsk={onAsk}
+          onVoice={onVoice}
+          onPrepareExternalVoice={silence}
+          voice={voice || {}}
+          busy={busy}
+          language={language}
+          chooseLanguage={() => setModal({ type: "language" })}
+          wide={wide}
+          medium={medium}
+          compact={compact}
       />
     );
   }
+  function chatTurns() {
+    return (state.answers || []).filter((a) => chatOf(a) === chatId);
+  }
+  function startChat() {
+    setChatId(null);
+    recordFocus.current = null;
+    go("Ask Tavomi");
+  }
   function answerPage() {
-    const a =
-      state.answers?.find((x) => x.id === answerId) ||
-      state.answers?.[state.answers.length - 1];
+    const thread = chatTurns();
+    const pending = api.questionProgress?.chatId === chatId ? api.questionProgress : null;
     return (
-      <View style={{ gap: 15 }}>
-        {a && (
-          <Answer
-            key={a.id}
-            answer={a}
-            state={state}
-            onRow={rowDetail}
-            act={doAct}
-            applyProposal={applyProposal}
-            busy={busy}
-            onFile={findFile}
-            notify={(value) =>
-              run(async () => {
-                await copyText(value);
-                setNotice("Answer copied.");
-              })
-            }
-            onDelete={(x) => setModal({ type: "deleteAnswer", id: x.id })}
-            addSampleReceipt={addSampleReceipt}
-            onRead={onRead}
-            stopSpeech={silence}
-            reading={reading === a.id}
-            onNote={(x) =>
-              setModal({
-                type: "editNote",
-                note: {
-                  title: ("Visit note · " + x.question).slice(0, 160),
-                  text: answerText(x, state),
-                  status: "open",
-                },
-              })
-            }
+      <View
+        onLayout={(e) => { threadTop.current = e.nativeEvent.layout.y; }}
+        style={{ gap: 15 }}
+      >
+        <View style={wrap}>
+          <Button small icon="chat" label="All chats" onPress={() => go("Chats")} />
+          <Button small icon="plus" label="New chat" onPress={startChat} />
+        </View>
+        {!thread.length && !pending && (
+          <Empty
+            icon="chat"
+            title="New chat"
+            body="Ask about a payment or a document. Follow-up questions stay in this chat."
           />
-        )}{" "}
+        )}
+        {thread.map((a, i) => (
+          <View
+            key={a.id}
+            onLayout={thread.length > 1 && i === thread.length - 1
+              ? (e) => {
+                  // Bring the newest turn into view once.
+                  if (shownTurn.current === a.id) return;
+                  shownTurn.current = a.id;
+                  scroll.current?.scrollTo({ y: threadTop.current + e.nativeEvent.layout.y, animated: false });
+                }
+              : undefined}
+          >
+            <Answer
+              answer={a}
+              state={state}
+              onRow={rowDetail}
+              act={doAct}
+              applyProposal={applyProposal}
+              busy={busy}
+              onFile={findFile}
+              onRefresh={onAsk}
+              notify={(value) =>
+                run(async () => {
+                  await copyText(value);
+                  setNotice("Answer copied.");
+                })
+              }
+              onDelete={(x) => setModal({ type: "deleteAnswer", id: x.id })}
+              addSampleReceipt={addSampleReceipt}
+              live={freshAnswer.current === a.id}
+              onRead={onRead}
+              stopSpeech={silence}
+              reading={reading === a.id}
+              onNote={(x) =>
+                setModal({
+                  type: "editNote",
+                  note: {
+                    title: ("Visit note · " + x.question).slice(0, 160),
+                    text: answerText(x, state),
+                    status: "open",
+                  },
+                })
+              }
+            />
+          </View>
+        ))}
+        {pending && (
+          <View
+            onLayout={(e) => {
+              scroll.current?.scrollTo({ y: threadTop.current + e.nativeEvent.layout.y, animated: false });
+            }}
+          >
+            <PendingTurn progress={pending} />
+          </View>
+        )}
         {composer(true)}
       </View>
     );
@@ -907,14 +967,15 @@ function Workspace({ api, screen, navigation, children }) {
           recategorize={() => setModal({ type: "category" })}
         />
       );
-    if (n === "Saved answers")
+    if (n === "Chats")
       return (
-        <History
+        <Chats
           state={state}
-          openAnswer={(id) => {
-            setAnswerId(id);
+          openChat={(id) => {
+            setChatId(id);
             go("Ask Tavomi");
           }}
+          newChat={startChat}
         />
       );
     if (n === "Ask Tavomi") return answerPage();
@@ -1187,9 +1248,9 @@ function Workspace({ api, screen, navigation, children }) {
       body = (
         <View style={{ gap: 14 }}>
           <T color={C.muted}>
-            This removes the saved{" "}
-            {isAnswer ? "question and its answer" : "visit note"} from this
-            workspace.
+            {isAnswer
+              ? "This removes the question and its answer from this chat."
+              : "This removes the saved visit note from this workspace."}
           </T>
           <View style={wrap}>
             <Button label="Keep it" onPress={close} />
@@ -1197,14 +1258,14 @@ function Workspace({ api, screen, navigation, children }) {
               kind="primary"
               label={"Delete " + (isAnswer ? "answer" : "note")}
               onPress={async () => {
-                if (
-                  await doAct(
-                    modal.type,
-                    isAnswer ? { answerId: modal.id } : { id: modal.id },
-                  )
-                ) {
+                const next = await doAct(
+                  modal.type,
+                  isAnswer ? { answerId: modal.id } : { id: modal.id },
+                );
+                if (next) {
                   close();
-                  go(isAnswer ? "Saved answers" : "Visit notes");
+                  if (!isAnswer) go("Visit notes");
+                  else if (!next.answers.some((a) => chatOf(a) === chatId)) go("Chats");
                 }
               }}
             />

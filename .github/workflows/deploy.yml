@@ -1,0 +1,44 @@
+name: Deploy live demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit SHA to build (leave empty for the latest commit of main)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Test without provider keys
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y antiword tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin tesseract-ocr-tam
+          python -m pip install -r tests/requirements.txt
+          python -m unittest discover -s tests -q
+
+  deploy:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    uses: sam-shervin/deploy-action/.github/workflows/deploy.yml@main
+    with:
+      sha: ${{ inputs.sha }}
+    secrets:
+      DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}

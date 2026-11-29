@@ -108,6 +108,13 @@ class EvidenceTotalsTest(unittest.TestCase):
         reconcile(case)
         self.assertFalse(any(t["nearMisses"] for t in case["transactions"]))
 
+    def test_tamil_change_note_joins_the_case_ending_to_the_name(self):
+        from server.finance import change_note
+
+        row = seed_case()["transactions"][4]
+        change = {"category": "repair", "documentName": "receipt.txt"}
+        self.assertIn("Malligai Jewellers-க்குச்", change_note(row, change, "ta"))
+
     def test_gold_totals_count_documented_instalments_only(self):
         section = build_answer(
             seed_case(), "Show gold scheme payments", use_model=False

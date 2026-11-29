@@ -934,12 +934,14 @@ class AcceptanceTest(unittest.TestCase):
         }
 
         def send(_):
-            return self.ok(
-                self.client.post("/api/action", headers=self.headers, json=ask)
-            )
+            return self.client.post("/api/action", headers=self.headers, json=ask)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            replies = list(pool.map(send, range(5)))
+            responses = list(pool.map(send, range(5)))
+        # A duplicate that arrives while the first is being answered is told to retry.
+        self.assertLessEqual({r.status_code for r in responses}, {200, 409})
+        replies = [r.json() for r in responses if r.status_code == 200]
+        replies.append(self.ok(send(0)))
         self.assertEqual(len({s["answers"][0]["id"] for s in replies}), 1)
         self.assertEqual(len(self.state()["answers"]), 1)
         conflict = self.client.post(
@@ -981,7 +983,7 @@ class AcceptanceTest(unittest.TestCase):
         self.assertEqual(self.state()["notes"][0]["status"], "contacted")
         self.assertEqual(self.act("deleteNote", id=note["id"])["notes"], [])
         self.act("deleteAnswer", answerId=replies[0]["answers"][0]["id"])
-        self.assertEqual(send(0)["answers"], [])
+        self.assertEqual(self.ok(send(0))["answers"], [])
         self.assertEqual(
             self.client.post(
                 "/api/voice", headers=self.headers, content=b""

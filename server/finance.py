@@ -13,6 +13,8 @@ from .ingest import read_upload
 from .services import mask, plan_topics
 
 demo_file = fixtures.demo_file
+# Answers spell out individual payments only while there are this few of them.
+NOTED_ROWS = 3
 __all__ = [
     "add_demo_receipt",
     "build_answer",
@@ -355,6 +357,125 @@ def format_result(lang, rows, total, scope):
     )
 
 
+def short_date(value):
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return value
+    return f"{day.day} {day:%b %Y}"
+
+
+def might_be_instalment(row):
+    return any(b["label"] == "Might be a scheme instalment" for b in row.get("badges", []))
+
+
+def conflict_tip(lang):
+    return local_text(
+        lang,
+        "The linked sources disagree. Compare their references and descriptions and ask the issuer which applies.",
+        "இணைக்கப்பட்ட ஆவணங்களில் முரண்பாடு உள்ளது. குறிப்பெண்களையும் விவரங்களையும் ஒப்பிட்டு, சரியான பதிவை வழங்குநரிடம் கேளுங்கள்.",
+        "जुड़े दस्तावेज़ों में अंतर है। संदर्भ और विवरण मिलाकर जारीकर्ता से पुष्टि लें।",
+    )
+
+
+def purpose_phrase(category):
+    return "a repair" if category == "repair" else LABELS[category].lower()
+
+
+def row_purpose(row, lang):
+    """Say what one payment was for, or which record would show it."""
+    details = f"{short_date(row['date'])} · {inr(row['amountPaise'])}"
+    if row.get("status") == "conflict":
+        return f"{details}: {conflict_tip(lang)}"
+    category = row.get("documentedCategory")
+    if category:
+        label = LABELS[category]
+        source = next(
+            mask(e["label"]) for e in row["evidence"] if e.get("category") == category
+        )
+        return local_text(
+            lang,
+            f"{details}: {label}, documented by {source}.",
+            f"{details}: {label}. ஆதாரம்: {source}.",
+            f"{details}: {label}। प्रमाण: {source}।",
+        )
+    text = local_text(
+        lang,
+        f"{details}: purpose not documented yet.",
+        f"{details}: இந்தப் பணம் எதற்காக என்பதற்கு இன்னும் ஆவணம் இல்லை.",
+        f"{details}: इस भुगतान के उद्देश्य का अभी कोई दस्तावेज़ नहीं है।",
+    )
+    reference = mask(row.get("reference", ""))
+    if reference and row["direction"] == "debit":
+        text += local_text(
+            lang,
+            f" A receipt with reference {reference} would confirm it.",
+            f" {reference} குறிப்பெண் உள்ள ரசீது இதை உறுதிப்படுத்தும்.",
+            f" संदर्भ {reference} वाली रसीद से इसकी पुष्टि होगी।",
+        )
+    return text
+
+
+def gold_related(rows, all_rows):
+    """Payments that bear on the gold scheme without counting towards it."""
+    payees = {
+        t["name"].casefold()
+        for t in all_rows
+        if t.get("documentedCategory") == "gold"
+    }
+    return [
+        t
+        for t in rows
+        if might_be_instalment(t)
+        or (
+            t.get("documentedCategory") not in (None, "gold")
+            and t["name"].casefold() in payees
+        )
+    ]
+
+
+def instalment_note(row, lang):
+    name, value = mask(row["name"]), inr(row["amountPaise"])
+    day = short_date(row["date"])
+    category = row.get("documentedCategory")
+    if not category:
+        return local_text(
+            lang,
+            f"A {value} payment to {name} on {day} might be an instalment. Its receipt would confirm it.",
+            f"{day} அன்று {name}-க்குச் செலுத்திய {value} தவணையாக இருக்கலாம். அதன் ரசீது அதை உறுதிப்படுத்தும்.",
+            f"{day} को {name} को किया गया {value} का भुगतान किस्त हो सकता है। इसकी रसीद से पुष्टि होगी।",
+        )
+    return local_text(
+        lang,
+        f"The {value} payment to {name} on {day} is documented as {purpose_phrase(category)}, not an instalment.",
+        f"{day} அன்று {name}-க்குச் செலுத்திய {value} “{LABELS[category]}” என ஆவணத்தில் உள்ளது; அது தவணை அல்ல.",
+        f"{day} को {name} को किया गया {value} का भुगतान “{LABELS[category]}” के रूप में दर्ज है, किस्त नहीं।",
+    )
+
+
+def recipient_summary(rows, lang):
+    """One sentence per recipient: how many payments, how much, and whether any is explained."""
+    groups = {}
+    for t in rows:
+        groups.setdefault((t["name"].casefold(), t["direction"]), []).append(t)
+    result = []
+    for group in groups.values():
+        name, count = mask(group[0]["name"]), len(group)
+        value = inr(sum(t["amountPaise"] for t in group))
+        text = local_text(
+            lang,
+            f"{name}: {count} payment{'s' if count != 1 else ''}, {value}",
+            f"{name}: {count} பரிவர்த்தனை{'கள்' if count != 1 else ''}, {value}",
+            f"{name}: {count} भुगतान, {value}",
+        )
+        if not any(t.get("documentedCategory") for t in group):
+            text += local_text(
+                lang, ", purpose unknown", ", நோக்கம் தெரியவில்லை", ", उद्देश्य अज्ञात"
+            )
+        result.append(text + local_text(lang, ".", ".", "।"))
+    return result
+
+
 def next_evidence_section(matches, key, heading, lang):
     unresolved = [
         t for t in matches if t.get("status") in ("possible", "conflict", "family")
@@ -362,10 +483,7 @@ def next_evidence_section(matches, key, heading, lang):
     unresolved.sort(
         key=lambda t: (
             t.get("status") != "conflict",
-            not any(
-                b["label"] == "Might be a scheme instalment"
-                for b in t.get("badges", [])
-            ),
+            not might_be_instalment(t),
             t.get("date", ""),
             t["id"],
         )
@@ -376,12 +494,7 @@ def next_evidence_section(matches, key, heading, lang):
         details = f"{row['date']} · {name} · {inr(row['amountPaise'])}"
         category = row["category"]
         if row["status"] == "conflict":
-            tip = local_text(
-                lang,
-                "The linked sources disagree. Compare their references and descriptions and ask the issuer which applies.",
-                "இணைக்கப்பட்ட ஆவணங்களில் முரண்பாடு உள்ளது. குறிப்பெண்களையும் விவரங்களையும் ஒப்பிட்டு, சரியான பதிவை வழங்குநரிடம் கேளுங்கள்.",
-                "जुड़े दस्तावेज़ों में अंतर है। संदर्भ और विवरण मिलाकर जारीकर्ता से पुष्टि लें।",
-            )
+            tip = conflict_tip(lang)
         elif (
             key in ("gold", "jeweller", "repair")
             or category in ("gold", "repair")
@@ -573,6 +686,11 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     sections = []
     seen = set()
     recurring = repeated(all_rows)
+    asks_combined = re.search(
+        r"combined|altogether|grand total|total (?:of |for )?(?:all |both|those|them|these)|together|சேர்த்து|ஒன்றாக|मिलाकर|कुल जोड़",
+        q,
+        re.IGNORECASE,
+    )
     for key, heading in topics:
         if key in seen:
             continue
@@ -604,11 +722,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
                 matches = [
                     t
                     for t in rows
-                    if t["category"] == "gold"
-                    or any(
-                        b["label"] == "Might be a scheme instalment"
-                        for b in t.get("badges", [])
-                    )
+                    if t["category"] == "gold" or might_be_instalment(t)
                 ]
             sections.append(next_evidence_section(matches, key, heading, lang))
             continue
@@ -696,24 +810,33 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
                 " இது ஈவுத்தொகையாக இருக்கலாம். நிறுவனத்தின் பதிவைச் சரிபாருங்கள்.",
                 " यह संभावित लाभांश है। कंपनी की सूचना से इसकी पुष्टि करें।",
             )
+        notes = []
+        if not selected_ids and not asks_combined and 1 <= len(matches) <= NOTED_ROWS:
+            notes = [row_purpose(t, lang) for t in matches]
+        if key == "recurring":
+            notes += recipient_summary(matches, lang)
+        related = gold_related(rows, all_rows) if key == "gold" else []
+        if len(related) > NOTED_ROWS:
+            related = []
+        if related and not counted:
+            text = ""
+        notes += [instalment_note(t, lang) for t in related]
+        text = " ".join(filter(None, [text, *notes]))
         sections.append(
             {
                 "topic": key,
                 "title": heading,
                 "text": text,
                 "badges": labels,
-                "transactionIds": [t["id"] for t in matches],
+                "transactionIds": list(
+                    dict.fromkeys(t["id"] for t in matches + related)
+                ),
                 "countedIds": [t["id"] for t in counted],
                 "totalPaise": net,
                 "debitPaise": out,
                 "creditPaise": incoming,
             }
         )
-    asks_combined = re.search(
-        r"combined|altogether|grand total|total (?:of |for )?(?:all |both|those|them|these)|together|சேர்த்து|ஒன்றாக|मिलाकर|कुल जोड़",
-        q,
-        re.IGNORECASE,
-    )
     if asks_combined and not evidence_request and len(sections) > 1:
         ids = {i for section in sections for i in section["countedIds"]}
         unique = [t for t in all_rows if t["id"] in ids]

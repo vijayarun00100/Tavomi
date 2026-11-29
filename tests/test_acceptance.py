@@ -470,15 +470,20 @@ class AcceptanceTest(unittest.TestCase):
     def test_new_receipt_updates_saved_answer_and_preserves_rating(self):
         before = self.ask("Show repairs")
         other = self.ask("Show gold")
+        untouched = self.ask("Show insurance")
         self.act("rate", answerId=before["id"], rating=1)
         self.act("rate", answerId=other["id"], rating=-1)
         state = self.act("demoReceipt")
-        updated, unaffected = state["answers"]
+        updated, scheme, unaffected = state["answers"]
         self.assertEqual(updated["sections"][0]["totalPaise"], 200000)
         self.assertEqual(updated["original"]["sections"][0]["totalPaise"], 0)
-        self.assertEqual((updated["rating"], unaffected["rating"]), (1, -1))
+        self.assertEqual((updated["rating"], scheme["rating"]), (1, -1))
         self.assertTrue(updated["updated"])
-        self.assertEqual(unaffected["sections"], other["sections"])
+        # The repair receipt changes what the gold answer says about July, never its total.
+        for key in ("countedIds", "totalPaise"):
+            self.assertEqual(scheme["sections"][0][key], other["sections"][0][key])
+        self.assertEqual(unaffected["sections"], untouched["sections"])
+        self.assertNotIn("updated", unaffected)
         self.assertEqual(self.act("demoReceipt")["documents"], state["documents"])
 
     def test_duplicate_submission_private_support_and_notes(self):

@@ -17,7 +17,7 @@ TOPICS = OrderedDict(
             "recurring",
             (
                 "Recurring payments",
-                r"recurring(?:\s+(?:payments?|transfers?|transactions?))?|regular payments?|repeated payments?|ஒவ்வொரு மாத|தொடர்|மாதந்தோறும்|हर महीने|बार बार|नियमित",
+                r"recurring(?:\s+(?:payments?|transfers?|transactions?))?|monthly(?:\s+(?:payments?|transfers?|transactions?))?|every month|each month|regular payments?|repeated payments?|ஒவ்வொரு மாத|தொடர்|மாதந்தோறும்|हर महीने|बार बार|नियमित",
             ),
         ),
         (

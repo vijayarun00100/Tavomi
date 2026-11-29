@@ -24,6 +24,54 @@ class EvidenceTotalsTest(unittest.TestCase):
         self.assertEqual(resolved["transactionIds"], [])
         self.assertIn("already have supporting records", resolved["text"])
 
+    def test_answers_say_what_the_july_payment_was_for(self):
+        from server.finance import add_demo_receipt
+
+        case = seed_case()
+        july = next(t for t in case["transactions"] if t["reference"] == "TVM-G0705")
+
+        def ask(question, language="en"):
+            return build_answer(case, question, language, use_model=False)["sections"][0]
+
+        purpose = "What was the July jeweller payment for?"
+        scheme = "Did Appa pay the gold scheme in July?"
+        self.assertIn("purpose not documented", ask(purpose)["text"])
+        lead = ask(scheme)
+        self.assertIn("might be an instalment", lead["text"])
+        self.assertNotIn("No matching entries", lead["text"])
+        self.assertIn(july["id"], lead["transactionIds"])
+        self.assertEqual((lead["countedIds"], lead["totalPaise"]), ([], 0))
+        for language, question, letters in (
+            ("ta", "ஜூலையில் அப்பா தங்க சீட்டு பணம் கட்டினாரா?", r"[஀-௿]"),
+            ("hi", "क्या पापा ने जुलाई में गोल्ड स्कीम का पैसा दिया था?", r"[ऀ-ॿ]"),
+        ):
+            text = ask(question, language)["text"]
+            self.assertRegex(text, letters)
+            self.assertNotIn("might be an instalment", text)
+
+        add_demo_receipt(case)
+        after = ask(purpose)["text"]
+        self.assertIn("Repair", after)
+        self.assertIn("July repair receipt", after)
+        other = ask(scheme)
+        self.assertIn("repair", other["text"])
+        self.assertIn("not an instalment", other["text"])
+        self.assertEqual(other["totalPaise"], 0)
+
+    def test_gold_totals_count_documented_instalments_only(self):
+        section = build_answer(
+            seed_case(), "Show gold scheme payments", use_model=False
+        )["sections"][0]
+        self.assertEqual((len(section["countedIds"]), section["totalPaise"]), (2, 400000))
+
+    def test_monthly_payments_name_each_recipient(self):
+        section = build_answer(
+            seed_case(), "Who received these monthly payments?", use_model=False
+        )["sections"][0]
+        self.assertEqual(section["topic"], "recurring")
+        for words in ("Malligai Jewellers", "R. Kumar", "purpose unknown"):
+            self.assertIn(words, section["text"])
+
     def test_question_about_sbi_documents_starts_a_new_topic(self):
         case = seed_case()
         case["answers"] = [

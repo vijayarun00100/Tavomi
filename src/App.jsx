@@ -799,7 +799,8 @@ function Workspace({ api, screen, navigation, children }) {
     setReading(a.id);
     try {
       await speak(
-        masked(a.summary || answerText(a)),
+        // An updated answer leads with what the new evidence changed.
+        masked([a.changeNote, a.summary || answerText(a)].filter(Boolean).join(" ")),
         a.language || language,
         (err) => {
           setReading(null);

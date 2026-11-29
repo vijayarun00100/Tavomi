@@ -144,6 +144,9 @@ class EvidenceTotalsTest(unittest.TestCase):
                 ["Start here", "Regular payments", "Money received"],
             )
             self.assertEqual(answer["sections"][0]["transactionIds"], [july["id"]])
+            # Read-aloud speaks the summary, so the findings have to be in it.
+            for section in answer["sections"]:
+                self.assertIn(section["text"], answer["summary"])
         topical = build_answer(
             case, "Where do I start with the insurance claim?", use_model=False
         )

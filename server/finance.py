@@ -707,6 +707,11 @@ def starting_sections(rows, documents, lang):
     ]
 
 
+def spoken_summary(texts):
+    """The findings as one passage, which is what read-aloud says."""
+    return " ".join(texts)[:1650]
+
+
 def new_answer(question, lang, summary, sections):
     return {
         "id": str(uuid4()),
@@ -734,13 +739,14 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
         and not topics
         and not re.search(r"\bbank\b|\bSBI\b|வங்கி|बैंक", q, re.IGNORECASE)
     ):
-        summary = local_text(
+        intro = local_text(
             lang,
             "Start with the first finding. Ask about any payment to see its record.",
             "முதல் தகவலிலிருந்து தொடங்குங்கள். எந்தப் பரிவர்த்தனையின் பதிவையும் பார்க்கக் கேளுங்கள்.",
             "पहली जानकारी से शुरू करें। किसी भी भुगतान का रिकॉर्ड देखने के लिए पूछें।",
         )
         sections = starting_sections(all_rows, state.get("documents", []), lang)
+        summary = spoken_summary([intro, *(s["text"] for s in sections)])
         return new_answer(q, lang, summary, sections)
     evidence_request = bool(
         re.search(
@@ -1066,7 +1072,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
                 }
             )
     if sections:
-        summary = " ".join(s["text"] for s in sections)[:1650]
+        summary = spoken_summary(s["text"] for s in sections)
     else:
         summary = local_text(
             lang,

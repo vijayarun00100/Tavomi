@@ -98,6 +98,13 @@ async function checkStory(page) {
   assert.equal(await button(page, "Add July demo receipt").count(), 0);
   await checkWidth(page, "The updated answer");
   await capture(page, "5-updated-answer");
+  await button(page, "Read aloud").click();
+  await page.waitForFunction(() => window.qaSpoken.length);
+  assert.match(
+    await page.evaluate(() => window.qaSpoken[0]),
+    /^New evidence: July repair receipt\.txt/,
+  );
+  await button(page, "Stop reading").click();
   await button(page, "View payment").click();
   await page.getByRole("dialog").getByText("TVM-G0705").waitFor();
   await closeDialog(page);
@@ -116,6 +123,24 @@ async function checkReset(page) {
   await button(page, "Case documents, 3").waitFor();
   await button(page, "Saved answers, 0").waitFor();
   await capture(page, "6-after-reset");
+}
+
+// A stand-in voice that records what read-aloud was asked to say.
+function recordSpeech() {
+  window.qaSpoken = [];
+  window.SpeechSynthesisUtterance = class {
+    constructor(text) {
+      this.text = text;
+    }
+  };
+  Object.defineProperty(window, "speechSynthesis", {
+    configurable: true,
+    value: {
+      getVoices: () => [{ lang: "en-IN" }],
+      cancel() {},
+      speak: (utterance) => window.qaSpoken.push(utterance.text),
+    },
+  });
 }
 
 // A stand-in recognizer: it listens until Stop, then hears the demo question.
@@ -212,10 +237,11 @@ async function inSample(browser, viewport, check, initScript) {
 }
 
 async function runAt(browser, viewport) {
-  await inSample(browser, viewport, async (page) => {
+  const story = async (page) => {
     await checkStory(page);
     await checkReset(page);
-  });
+  };
+  await inSample(browser, viewport, story, recordSpeech);
   const features = await (
     await fetch(new URL("/api/features", preview))
   ).json();

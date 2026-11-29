@@ -7,9 +7,11 @@ from contextlib import contextmanager
 from threading import Event, Thread
 
 from . import db
-from .finance import build_answer, mask, read_upload, reconcile
+from .finance import NOTED_ROWS, build_answer, change_note, mask, read_upload, reconcile
 
 log = logging.getLogger(__name__)
+# Saved answers are revised when next viewed, so a case remembers recent changes.
+REMEMBERED_CHANGES = 200
 
 
 def update_pan(case):
@@ -22,6 +24,25 @@ def update_pan(case):
             doc["panOwner"] = case.get("panOwner", "Record holder")
         else:
             doc.pop("panOwner", None)
+
+
+def add_change_note(answer, case):
+    """Say which payments cited by the answer have gained evidence since it was saved."""
+    cited = {i for s in answer["sections"] for i in s.get("transactionIds", [])}
+    rows = {t["id"]: t for t in case["transactions"]}
+    changes = {
+        c["id"]: c
+        for c in case.get("_evidenceChanges", [])
+        if c["revision"] > answer.get("_revision", 0)
+        and c["id"] in cited
+        and c["id"] in rows
+    }
+    if changes:
+        answer["changeIds"] = list(changes)
+        answer["changeNote"] = " ".join(
+            change_note(rows[i], changes[i], answer.get("language", "en"))
+            for i in list(changes)[:NOTED_ROWS]
+        )
 
 
 def current_answers(connection, user_id, case_id, case):
@@ -48,6 +69,7 @@ def current_answers(connection, user_id, case_id, case):
                     "original",
                     {"summary": old.get("summary"), "sections": old["sections"]},
                 )
+                add_change_note(old, case)
                 old["sections"] = new["sections"]
                 old["summary"] = new["summary"]
                 old.pop("proposedAction", None)
@@ -59,10 +81,45 @@ def current_answers(connection, user_id, case_id, case):
     return prior
 
 
-def evidence_changed(case):
+def explanations(case):
+    return {
+        t["id"]: (t.get("status"), t.get("documentedCategory"))
+        for t in case["transactions"]
+    }
+
+
+def evidence_changed(case, before=None):
+    """Reconcile the case and remember which payments gained or lost agreement.
+
+    Pass `before` when the caller has already reconciled the new evidence.
+    """
+    before = before or explanations(case)
     reconcile(case)
     update_pan(case)
-    case["_evidenceRevision"] = case.get("_evidenceRevision", 0) + 1
+    revision = case.get("_evidenceRevision", 0) + 1
+    case["_evidenceRevision"] = revision
+    after = explanations(case)
+    changes = [
+        {
+            "revision": revision,
+            "id": t["id"],
+            "category": t["documentedCategory"],
+            "documentName": next(
+                (
+                    e["label"]
+                    for e in t["evidence"]
+                    if e.get("category") == t["documentedCategory"]
+                ),
+                "",
+            ),
+        }
+        for t in case["transactions"]
+        if t["status"] in ("documented", "conflict")
+        and before.get(t["id"]) != after[t["id"]]
+    ]
+    case["_evidenceChanges"] = (case.get("_evidenceChanges", []) + changes)[
+        -REMEMBERED_CHANGES:
+    ]
 
 
 def renew_job_lease(file_id, claim):

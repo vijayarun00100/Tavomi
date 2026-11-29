@@ -620,8 +620,9 @@ def action(request: Request, body: dict):
                 isinstance(which, str) and which in DEMO_RECEIPTS,
                 "Choose a sample receipt.",
             )
+            before = worker.explanations(case)
             add_demo_receipt(case, which)
-            worker.evidence_changed(case)
+            worker.evidence_changed(case, before)
         elif kind == "saveNote":
             note_id = field(body, "id", 100, True) or str(uuid.uuid4())
             status = body.get("status", "open")

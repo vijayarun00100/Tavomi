@@ -535,6 +535,23 @@ class AcceptanceTest(unittest.TestCase):
         self.assertEqual(section["topic"], "insurance")
         self.assertEqual(len(section["transactionIds"]), 3)
 
+    def test_updated_answer_says_what_the_new_receipt_changed(self):
+        self.ask("Which payment needs a receipt?")
+        self.ask("Show R. Kumar payments")
+        july = next(
+            t for t in self.state()["transactions"] if t["reference"] == "TVM-G0705"
+        )
+        self.act("demoReceipt")
+        # A later change to the case must not erase the note.
+        self.act("demoReceipt", which="mismatch")
+        asked, unrelated = self.state()["answers"]
+        self.assertTrue(asked["updated"])
+        self.assertEqual(asked["changeIds"], [july["id"]])
+        for words in ("repair", "Malligai Jewellers", "5 Jul 2026"):
+            self.assertIn(words, asked["changeNote"])
+        self.assertNotIn("changeNote", unrelated)
+        self.assertNotIn("_evidenceChanges", self.state())
+
     def test_duplicate_submission_private_support_and_notes(self):
         ask = {
             "type": "ask",

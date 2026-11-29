@@ -468,6 +468,28 @@ def row_purpose(row, lang):
     return text
 
 
+def change_note(row, change, lang):
+    """Say what newer evidence did to one payment a saved answer cites."""
+    name, value = mask(row["name"]), inr(row["amountPaise"])
+    day = short_date(row["date"])
+    paid = row["direction"] == "debit"
+    category = change["category"]
+    if not category:
+        return local_text(
+            lang,
+            f"New evidence: records now disagree about the {day} {value} payment {'to' if paid else 'from'} {name}.",
+            f"புதிய ஆதாரம்: {day} அன்று {name} {'-க்குச் செலுத்திய' if paid else 'இடமிருந்து வந்த'} {value} குறித்து ஆவணங்கள் முரண்படுகின்றன.",
+            f"नया प्रमाण: {day} को {name} {'को किए गए' if paid else 'से मिले'} {value} पर दस्तावेज़ों में अब अंतर है।",
+        )
+    source, label = mask(change["documentName"]), LABELS[category]
+    return local_text(
+        lang,
+        f"New evidence: {source} documents the {day} {value} payment {'to' if paid else 'from'} {name} as {purpose_phrase(category)}.",
+        f"புதிய ஆதாரம்: {day} அன்று {name} {'-க்குச் செலுத்திய' if paid else 'இடமிருந்து வந்த'} {value} “{label}” என {source} ஆவணத்தில் உள்ளது.",
+        f"नया प्रमाण: {source} के अनुसार {day} को {name} {'को किया गया' if paid else 'से मिला'} {value} “{label}” है।",
+    )
+
+
 def gold_related(rows, all_rows):
     """Payments that bear on the gold scheme without counting towards it."""
     payees = {

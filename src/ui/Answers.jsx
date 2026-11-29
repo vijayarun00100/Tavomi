@@ -230,6 +230,15 @@ export function Answer({
         {a.question}
       </T>
       {a.updated && <Tag label="Updated with new evidence" />}
+      {!!a.changeNote && <T color={C.text}>{a.changeNote}</T>}
+      {index.has(a.changeIds?.[0]) && (
+        <Button
+          small
+          kind="quiet"
+          label="View payment"
+          onPress={() => onRow(index.get(a.changeIds[0]))}
+        />
+      )}
       {!sections.length && a.summary && <T color={C.text}>{a.summary}</T>}
       {sections.map((s, i) => {
         const items = (s.transactionIds || [])

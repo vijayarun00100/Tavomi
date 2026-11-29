@@ -4,7 +4,7 @@
 
 Build the Android and iOS apps with bare React Native, JavaScript and the React Native Community CLI. Write app code in `.js` and `.jsx` files. Use React Navigation for navigation. Keep the native Android and iOS projects in the Tavomi project so the team controls microphone permissions, audio capture, playback, file selection, Google sign-in and builds. [React Native setup](https://reactnative.dev/docs/getting-started-without-a-framework)
 
-For the judge’s web link, use a JavaScript entry point with Vite and React Native Web. Share the case screens, evidence views and JavaScript API client. Give the browser its own Google sign-in, microphone, playback and file-picker integrations. Both clients send requests to the same FastAPI backend.
+For the web link, use a JavaScript entry point with Vite and React Native Web. Share the case screens, evidence views and JavaScript API client. Give the browser its own Google sign-in, microphone, playback and file-picker integrations. Both clients send requests to the same FastAPI backend.
 
 Wrap the navigation tree in `SafeAreaProvider` from `react-native-safe-area-context` at the app root on mobile and web. Custom layouts use `useSafeAreaInsets()` on the edges they own, including the bottom edge of the chat input and voice controls. React Navigation handles the insets for its built-in headers and tab bars. [React Navigation safe-area guide](https://reactnavigation.org/docs/handling-safe-area/)
 

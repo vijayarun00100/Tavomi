@@ -816,7 +816,7 @@ function Workspace({ api, screen, navigation, children }) {
       <Composer
         hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
         isSample={state.isSampleCase}
-        voiceProvider={features.voiceProvider}
+        voiceProvider={api.voiceProvider}
         question={draft || ""}
         setQuestion={saveDraft}
         onAsk={onAsk}

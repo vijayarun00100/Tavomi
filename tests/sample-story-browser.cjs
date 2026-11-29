@@ -118,13 +118,83 @@ async function checkReset(page) {
   await capture(page, "6-after-reset");
 }
 
-async function runAt(browser, viewport) {
+// A stand-in recognizer: it listens until Stop, then hears the demo question.
+function fakeRecognition(transcript) {
+  window.SpeechRecognition = window.webkitSpeechRecognition = class {
+    start() {
+      window.qaRecognitionLanguage = this.lang;
+      setTimeout(() => this.onstart?.());
+    }
+    stop() {
+      const result = Object.assign([{ transcript }], { isFinal: true });
+      this.onresult?.({ results: [result] });
+      this.onend?.();
+    }
+    abort() {}
+  };
+}
+
+function noRecognition() {
+  window.SpeechRecognition = window.webkitSpeechRecognition = undefined;
+}
+
+async function checkBrowserVoice(page) {
+  const asks = [];
+  page.on("request", (request) => {
+    if (request.postDataJSON?.()?.type === "ask") asks.push(request);
+  });
+  const start = button(page, "Start voice input");
+  const input = page.getByRole("textbox", {
+    name: "Your question or editable voice transcript",
+  });
+  await start.getByText("Speak", { exact: true }).waitFor();
+  await start.click();
+  await page
+    .getByText("Listening with your browser’s speech recognition")
+    .waitFor();
+  const notice = page.getByText(/speech service processes this audio/);
+  const composer = await page.getByTestId("question-composer").boundingBox();
+  const words = await notice.boundingBox();
+  assert.ok(
+    words.x >= composer.x &&
+      words.x + words.width <= composer.x + composer.width + 1,
+    "The audio notice is clipped by the question box.",
+  );
+  await capture(page, "7-listening");
+  await button(page, "Cancel recording").click();
+  await start.waitFor();
+  assert.equal(await input.inputValue(), "", "Cancel kept a transcript.");
+
+  await start.click();
+  await button(page, "Stop microphone").click();
+  await page.getByText("Review your question, then send it.").waitFor();
+  assert.equal(await input.inputValue(), question);
+  assert.equal(await page.evaluate(() => window.qaRecognitionLanguage), "en-IN");
+  assert.equal(asks.length, 0, "Dictation must wait for Send.");
+  await button(page, "Send question").click();
+  await page.getByText(/2026-07-05 · Malligai Jewellers · ₹2,000/).waitFor();
+  assert.equal(asks.length, 1);
+}
+
+async function checkWithoutRecognition(page) {
+  const start = button(page, "Start voice input");
+  await start.getByText("Dictate", { exact: true }).waitFor();
+  await start.click();
+  await page
+    .getByText(/Voice input isn’t set up in this version yet/)
+    .waitFor();
+  await capture(page, "8-dictate");
+}
+
+// Opens the sample in a fresh browser and fails on any console error.
+async function inSample(browser, viewport, check, initScript) {
   const context = await browser.newContext({
     viewport,
     reducedMotion: "reduce",
   });
   context.setDefaultTimeout(15000);
   try {
+    if (initScript) await context.addInitScript(initScript, question);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -134,15 +204,30 @@ async function runAt(browser, viewport) {
     await page.goto(preview.href);
     await exploreDemo(page);
     await openListedWorkspace(page, sampleName);
-    await checkStory(page);
-    await checkReset(page);
+    await check(page);
     assert.deepEqual(errors, []);
-    console.log(
-      `PASS ${viewport.width}px — sample story, both receipts, change note and sample reset.`,
-    );
   } finally {
     await context.close();
   }
+}
+
+async function runAt(browser, viewport) {
+  await inSample(browser, viewport, async (page) => {
+    await checkStory(page);
+    await checkReset(page);
+  });
+  const features = await (
+    await fetch(new URL("/api/features", preview))
+  ).json();
+  if (features.voiceProvider) {
+    console.log("SKIP browser voice checks: this server has a speech key.");
+  } else {
+    await inSample(browser, viewport, checkBrowserVoice, fakeRecognition);
+    await inSample(browser, viewport, checkWithoutRecognition, noRecognition);
+  }
+  console.log(
+    `PASS ${viewport.width}px — sample story, both receipts, change note, sample reset and voice without a key.`,
+  );
 }
 
 async function run() {

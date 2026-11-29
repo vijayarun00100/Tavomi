@@ -189,6 +189,11 @@ async function run(viewport) {
       return route.continue();
     });
     await page.addInitScript(provideGeneratedMicrophone);
+    // Lets the installed-Flow cases act like a browser without speech recognition.
+    await page.addInitScript(() => {
+      if (localStorage.getItem("qaNoRecognition"))
+        window.SpeechRecognition = window.webkitSpeechRecognition = undefined;
+    });
     await page.addInitScript(() => {
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
@@ -569,9 +574,14 @@ async function run(viewport) {
           }),
         );
       }
+      // An unsupported server provider keeps browser recognition out on its own.
+      if (!config.voiceProvider)
+        await page.evaluate(() => localStorage.setItem("qaNoRecognition", "1"));
+      else
+        await page.evaluate(() => localStorage.removeItem("qaNoRecognition"));
       await page.reload();
       await openListedWorkspace(page, sampleName);
-      await start.getByText("Use Wispr Flow", { exact: true }).waitFor();
+      await start.getByText("Dictate", { exact: true }).waitFor();
       const draft = "Review fictional June receipts";
       await input.fill(draft);
       const before = recordings.length;
@@ -604,7 +614,7 @@ async function run(viewport) {
         await page
           .getByRole("button", { name: /^Reopen Show gold scheme/ })
           .click();
-        await start.getByText("Use Wispr Flow", { exact: true }).waitFor();
+        await start.getByText("Dictate", { exact: true }).waitFor();
         await start.click();
         await page.waitForFunction(
           () =>

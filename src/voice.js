@@ -35,8 +35,19 @@ export async function publicConfig(apiBase) {
 
 const wisprUnavailable = 'In-app Wispr Flow is unavailable. Use the Wispr Flow keyboard or desktop app to dictate into the question field, or type your question.';
 
+// Only web browsers define these. The native apps get null.
+export function browserRecognition() {
+  return globalThis.window?.SpeechRecognition || globalThis.window?.webkitSpeechRecognition || null;
+}
+
+// A speech key on the server always wins. The browser's own recognition fills in without one.
+export function effectiveVoiceProvider(serverProvider) {
+  return serverProvider || (browserRecognition() ? 'browser' : null);
+}
+
 export function transcriberName(provider) {
-  return provider === 'wispr' ? 'Wispr Flow' : undefined;
+  if (provider === 'wispr') return 'Wispr Flow';
+  return provider === 'browser' ? 'Your browser’s speech service' : undefined;
 }
 
 export async function wisprCaptureSettings({voiceProvider, apiBase} = {}) {

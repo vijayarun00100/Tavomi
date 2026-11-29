@@ -17,14 +17,16 @@ export function VoiceStage({
   onPress,
   compact = false,
   inline = false,
-  useInstalledFlow = false,
+  transcriber,
 }) {
   const waiting = starting || transcribing;
-  const readyLabel = useInstalledFlow ? "Use Wispr Flow" : inline ? "Speak" : "Tap to speak";
+  // Without a transcriber the button only focuses the field, for an installed dictation app.
+  const flowLabel = Platform.OS === "web" ? "Dictate" : "Use Wispr Flow";
+  const readyLabel = !transcriber ? flowLabel : inline ? "Speak" : "Tap to speak";
   return (
     <Hit
       label="Start voice input"
-      accessibilityHint={useInstalledFlow ? "Focus the question field to dictate using installed Wispr Flow" : "Record a question for Wispr Flow"}
+      accessibilityHint={transcriber ? `Record a question for ${transcriber}` : "Focus the question field to dictate using installed Wispr Flow"}
       disabled={disabled || waiting}
       onPress={onPress}
       style={[styles.start, compact && styles.smallStart, inline && styles.inlineStart]}

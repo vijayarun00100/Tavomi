@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {recordingError, transcriberName, voiceUploadPath, wisprCaptureSettings} from '../src/voice.js';
+import {effectiveVoiceProvider, recordingError, transcriberName, voiceUploadPath, wisprCaptureSettings} from '../src/voice.js';
 
 const guidance = /Wispr Flow keyboard or desktop app.*type your question/;
 
@@ -13,6 +13,15 @@ test('only Wispr has an embedded capture route in all three languages', () => {
     assert.equal(voiceUploadPath(language), `voice?language=${language}&provider=wispr`);
   }
   assert.match(recordingError('Old provider', 409), guidance);
+});
+
+test('browser recognition fills in only without a server provider and when it exists', t => {
+  assert.equal(effectiveVoiceProvider(null), null);
+  globalThis.window = {webkitSpeechRecognition: class {}};
+  t.after(() => delete globalThis.window);
+  for (const missing of [null, undefined, '']) assert.equal(effectiveVoiceProvider(missing), 'browser');
+  assert.equal(effectiveVoiceProvider('wispr'), 'wispr');
+  assert.equal(transcriberName('browser'), 'Your browser’s speech service');
 });
 
 test('an explicitly unavailable provider is rejected before capability lookup', async t => {

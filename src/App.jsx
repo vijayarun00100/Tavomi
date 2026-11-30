@@ -1103,7 +1103,6 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             setChatId(id);
             move("Ask Tavomi", false, id);
           }}
-          newChat={startChat}
         />
       );
     if (n === "Ask Tavomi") return answerPage();
@@ -1411,6 +1410,8 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   }
   const [heading, description] = meta[screen] || meta.Overview;
   const picture = state.isDemo ? null : state.userPicture;
+  const pageGutter = side ? (medium ? 23 : 37) : 15;
+  const showChatComposer = screen === "Chats" && tourIndex === null;
   return (
     <KeyboardAvoidingView
       style={{
@@ -1508,12 +1509,14 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           </View>
           <ScrollView
             ref={scroll}
+            testID={showChatComposer ? "chat-list-scroll" : undefined}
+            style={{ flex: 1 }}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
               alignItems: "center",
-              paddingHorizontal: side ? (medium ? 23 : 37) : 15,
+              paddingHorizontal: pageGutter,
               paddingTop: side ? 25 : 19,
-              paddingBottom: (side ? 32 : 18) + (voice.active ? 64 : 0),
+              paddingBottom: (side ? 32 : 18) + (voice.active && !showChatComposer ? 64 : 0),
             }}
           >
             <View
@@ -1590,6 +1593,16 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
               </TourScreen.Provider>
             </View>
           </ScrollView>
+          {showChatComposer && (
+            <View style={{
+              alignItems: "center",
+              paddingHorizontal: pageGutter,
+              paddingTop: 8,
+              paddingBottom: (side ? Math.max(12, inset.bottom) : 8) + (voice.active && !modal ? 56 : 0),
+            }}>
+              <View style={{ width: "100%", maxWidth: 1240 }}>{composer(true)}</View>
+            </View>
+          )}
           {!side && (
             <PhoneNavigation
               screen={screen}

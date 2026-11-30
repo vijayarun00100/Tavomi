@@ -27,7 +27,7 @@ To start again at any point, go to **Case settings → Reset sample**.
 
 ## Keep asking
 
-Follow-up questions typed under an answer stay in that chat. **New chat** starts another one.
+Follow-up questions typed under an answer stay in that chat. To start a separate conversation, open **Chats** and type or dictate a question in the composer at the bottom.
 
 | Ask or choose | What you get |
 | --- | --- |

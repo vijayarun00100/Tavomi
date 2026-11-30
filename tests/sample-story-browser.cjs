@@ -131,14 +131,36 @@ async function checkChats(page) {
   await page.getByText(/reference TVM-G0505/).waitFor();
   await checkWidth(page, "A chat");
   await capture(page, "6-chat");
-  await button(page, "New chat").click();
-  await page.getByText("Follow-up questions stay in this chat.", { exact: false }).waitFor();
+  await open(page, "Chats");
+  await button(page, "Open chat " + question).waitFor();
+  assert.equal(await button(page, "New chat").count(), 0);
   await say("What was the biggest payment?");
   assert.equal(await page.getByText(question, { exact: true }).count(), 0);
   await open(page, "Chats");
   await button(page, "Open chat What was the biggest payment?").waitFor();
   await page.getByText(/2 questions/).waitFor();
   await capture(page, "7-chats");
+  await checkPinnedComposer(page);
+}
+
+async function checkPinnedComposer(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ ...viewport, height: 420 });
+  try {
+    const list = page.getByTestId("chat-list-scroll");
+    const composer = page.getByTestId("question-composer");
+    const before = await composer.boundingBox();
+    assert.ok(before.y + before.height <= 421, "The composer must fit above the bottom of the window.");
+    const scrolled = await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    });
+    assert.ok(scrolled > 0, "The chat list must scroll in a short window.");
+    const after = await composer.boundingBox();
+    assert.ok(Math.abs(after.y - before.y) <= 1, "Scrolling chats moved the composer.");
+  } finally {
+    await page.setViewportSize(viewport);
+  }
 }
 
 async function checkReset(page) {
@@ -195,6 +217,7 @@ function noRecognition() {
 }
 
 async function checkBrowserVoice(page) {
+  await open(page, "Chats");
   const asks = [];
   page.on("request", (request) => {
     if (request.postDataJSON?.()?.type === "ask") asks.push(request);
@@ -203,7 +226,7 @@ async function checkBrowserVoice(page) {
   const input = page.getByRole("textbox", {
     name: "Your question or editable voice transcript",
   });
-  await start.getByText("Speak", { exact: true }).waitFor();
+  await start.getByText("Tap to speak", { exact: true }).waitFor();
   await start.click();
   await page
     .getByText("Listening with your browser’s speech recognition")
@@ -211,11 +234,13 @@ async function checkBrowserVoice(page) {
   const notice = page.getByText(/speech service processes this audio/);
   const composer = await page.getByTestId("question-composer").boundingBox();
   const words = await notice.boundingBox();
+  const dock = await page.getByTestId("recording-dock").boundingBox();
   assert.ok(
     words.x >= composer.x &&
       words.x + words.width <= composer.x + composer.width + 1,
     "The audio notice is clipped by the question box.",
   );
+  assert.ok(dock.y >= composer.y + composer.height, "The recording controls overlap the composer.");
   await capture(page, "7-listening");
   await button(page, "Cancel recording").click();
   await start.waitFor();

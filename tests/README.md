@@ -49,6 +49,10 @@ At desktop and phone widths, the check verifies that Welcome waits for an explic
 
 Set `TAVOMI_WORKSPACE_SCREENSHOTS` to an output directory to capture Welcome, the picker, the reader, the empty phone workspace, the populated desktop overview and the question field.
 
+## Browser history and deep links
+
+Run `node tests/navigation-browser.cjs http://127.0.0.1:8765` against Docker Compose to check browser Back and Forward, saved chat and evidence URLs, direct links and reloads, and case access after sign-out or a change of account.
+
 ## Account avatar in Chromium
 
 Run `node tests/avatar-browser.cjs http://127.0.0.1:5173` with the local preview and API running. A simulated signed-in account keeps the same name while its photo URL changes. The test checks image replacement and initials for a missing or failed photo. It reopens the fictional family workspace and verifies that cancelling a refresh leaves it alone, a rejected Google account can retry, and a successful refresh preserves the open Settings draft and current session. It also checks that guests see initials and cannot start a Google photo refresh. Chromium simulates Google’s credential callback, the refresh API response, and profile images.

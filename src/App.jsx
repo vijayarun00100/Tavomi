@@ -31,6 +31,7 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { useTavomi } from "./useTavomi";
+import { useWorkspaceLocation } from "./workspaceLocation";
 import { isUrgent, supportContacts, wantsSupport } from "./safety";
 import {
   Button,
@@ -134,8 +135,8 @@ function WorkspaceNavigation({ children }) {
   return (
     <NavigationContent>
       <WorkspaceGate screen={current.name} navigation={navigation}>
-        {(originKey) => state.routes.filter(route => route.key === current.key || route.key === originKey).map(route => {
-          const hidden = route.key !== current.key;
+        {(screen, origin) => state.routes.filter(route => route.name === screen || route.name === origin).map(route => {
+          const hidden = route.name !== screen;
           return (
             <View key={route.key} style={hidden && { display: "none" }}
               aria-hidden={hidden} importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}>
@@ -448,46 +449,102 @@ function PickerWithMenu({ isDemo, busy, onSignOut, ...pickerProps }) {
 function WorkspaceGate({ screen, navigation, children }) {
   const api = useTavomi();
   const inset = useSafeAreaInsets();
+  const { location, visit, closeRecord } = useWorkspaceLocation();
+  const initialized = useRef(false);
+  const currentLocation = useRef(location);
+  const opening = useRef(false);
+  const resettingSample = useRef(false);
+  currentLocation.current = location;
+  const stage = location?.stage ?? api.stage;
+  const account = api.state?.userId;
+  const caseId = api.state?.caseId;
+  const { ready, busy, openCase, showPicker } = api;
+
+  useEffect(() => {
+    if (!location || !ready || resettingSample.current) return;
+    const firstLoad = !initialized.current;
+    initialized.current = true;
+    if (stage === "invalid" || (firstLoad && stage === "welcome" && account)) {
+      visit({ stage: account ? "picker" : "welcome" }, true);
+    } else if (!account && stage !== "welcome" && !busy) {
+      visit({ stage: "welcome" }, true);
+    } else if (account && stage === "picker" && api.stage === "workspace" && !busy) {
+      void showPicker().catch(() => {});
+    } else if (account && stage === "workspace" && location.caseId !== caseId && !busy && !opening.current) {
+      const target = location.caseId;
+      opening.current = true;
+      void openCase(target).catch(() => {
+        if (currentLocation.current?.caseId === target) visit({ stage: "picker" }, true);
+      }).finally(() => { opening.current = false; });
+    }
+  }, [location, stage, ready, busy, account, caseId, api.stage, openCase, showPicker, visit]);
+
   // The hook publishes failures to the active screen. Event handlers should settle on cancellation.
   const handle = task => (...args) => task(...args).catch(() => null);
-  if (!api.ready) return <OpeningApp />;
-  if (api.stage === "workspace" && api.state?.caseId) {
-    return <Workspace key={api.state.userId + ":" + api.state.caseId}
-      api={api} screen={screen} navigation={navigation}>{children}</Workspace>;
+  const enter = (task, replace = false) => async value => {
+    const next = await task(value);
+    if (!next?.caseId) return;
+    if (!location) navigation.navigate("Overview");
+    else if (currentLocation.current === location) {
+      visit({ stage: "workspace", caseId: next.caseId, screen: "Overview" }, replace);
+    }
+  };
+  const enterPicker = task => async (...args) => {
+    const next = await task(...args);
+    if (next && currentLocation.current === location) visit({ stage: "picker" });
+    return next;
+  };
+  const signOut = async () => {
+    await api.signOut();
+    visit({ stage: "welcome" }, true);
+  };
+  const resetSample = async () => {
+    // Reset signs out and starts a new guest session before returning the replacement case.
+    resettingSample.current = true;
+    try {
+      await enter(api.resetSample, true)();
+    } finally {
+      resettingSample.current = false;
+    }
+  };
+
+  if (!ready || stage === "invalid" || (location && stage !== "welcome" && !account)) return <OpeningApp />;
+  if (stage === "workspace") {
+    if (location && location.caseId !== caseId) return <OpeningApp />;
+    if (caseId) return <Workspace key={account + ":" + caseId}
+      api={api} screen={screen} navigation={navigation} location={location} visit={visit} closeRecord={closeRecord}
+      selectCase={enter(openCase)} resetSample={resetSample} signIn={enterPicker(api.signIn)}
+      showPicker={location ? async () => visit({ stage: "picker" }) : showPicker} signOut={signOut}>{children}</Workspace>;
   }
-  const enter = task => handle(async value => {
-    await task(value);
-    navigation.navigate("Overview");
-  });
   return (
-    <PageMotion scene={api.stage} style={{
+    <PageMotion scene={stage} style={{
       flex: 1, backgroundColor: C.white, paddingTop: inset.top, paddingBottom: inset.bottom,
       paddingLeft: inset.left, paddingRight: inset.right,
     }}>
       <StatusBar barStyle="dark-content" backgroundColor={C.white} />
-      {api.stage === "picker" ? (
+      {stage === "picker" ? (
         <PickerWithMenu cases={api.cases} isDemo={Boolean(api.state?.isDemo)}
           sampleCaseId={api.cases.find(c => c.isSampleCase)?.id}
           busy={api.busy} loading={api.busy && !api.cases.length}
-          error={api.error} onSelect={enter(api.openCase)} onCreate={enter(api.createCase)}
-          onRetry={handle(api.showPicker)} onSignOut={handle(api.signOut)} />
+          error={api.error} onSelect={handle(enter(openCase))} onCreate={handle(enter(api.createCase))}
+          onRetry={handle(showPicker)} onSignOut={handle(signOut)} />
       ) : (
         <Welcome googleEnabled={api.features.google} googleClientId={api.features.googleClientId}
           busy={api.busy} error={api.error}
-          onGoogle={handle(api.signIn)} onDemo={handle(api.startDemo)} onRetry={handle(api.refresh)} />
+          onGoogle={handle(enterPicker(api.signIn))} onDemo={handle(enterPicker(api.startDemo))} onRetry={handle(api.refresh)} />
       )}
     </PageMotion>
   );
 }
 
-function Workspace({ api, screen, navigation, children }) {
+function Workspace({ api, screen: nativeScreen, navigation, location, visit, closeRecord,
+  selectCase, resetSample, signIn, showPicker, signOut, children }) {
   const {
     state,
     error,
     busy,
     act,
     upload,
-    signIn,
     voice,
     copyText,
     speak,
@@ -512,14 +569,19 @@ function Workspace({ api, screen, navigation, children }) {
   const [webHeaderHeight, setWebHeaderHeight] = useState(null);
   const [navigationHeight, setNavigationHeight] = useState(0);
   const [photoRevision, setPhotoRevision] = useState(0);
-  const [modal, setModal] = useState(null),
+  const [localModal, setModal] = useState(null),
     [tourIndex, setTourIndex] = useState(null),
-    [chatId, setChatId] = useState(null),
+    [currentChatId, setChatId] = useState(null),
     [selected, setSelected] = useState([]),
     [notice, setNotice] = useState(""),
     [reading, setReading] = useState(null),
     [preparingVoice, setPreparingVoice] = useState(false),
     [urgent, setUrgent] = useState(false);
+  const screen = location ? (tourIndex === null ? location.screen : tourSteps[tourIndex].screen) : nativeScreen;
+  const chatId = location?.screen === "Ask Tavomi" ? location.chatId : currentChatId;
+  const sourceLocators = useRef(new Map());
+  const record = location?.record;
+  const modal = localModal || (record && { ...record, locator: sourceLocators.current.get(record.entry) });
   const scroll = useRef(null),
     tourOrigin = useRef(null),
     pageHeading = useRef(null),
@@ -535,12 +597,27 @@ function Workspace({ api, screen, navigation, children }) {
     threadTop = useRef(0),
     shownTurn = useRef(null),
     freshAnswer = useRef(null),
-    withRequest = useRef(false),
-    firstCase = useRef(null);
+    visibleChat = useRef(null),
+    withRequest = useRef(false);
   const busyRef = useRef(busy);
   busyRef.current = busy;
   draftRef.current = draft || "";
-  const close = () => setModal(null);
+  function close() {
+    if (!localModal && location?.record) closeRecord();
+    else setModal(null);
+  }
+  useEffect(() => {
+    if (!location) return;
+    setModal(null);
+    if (tourOrigin.current) {
+      tourOrigin.current = null;
+      setTourIndex(null);
+    }
+    if (location.record) {
+      const { type, id } = location.record;
+      recordFocus.current = type === "row" ? { transactionId: id } : { documentId: id };
+    }
+  }, [location]);
   useEffect(() => {
     // An answer types in only the first time it is seen.
     if (screen !== "Ask Tavomi") freshAnswer.current = null;
@@ -557,18 +634,6 @@ function Workspace({ api, screen, navigation, children }) {
     const id = setTimeout(() => setNotice(""), 6500);
     return () => clearTimeout(id);
   }, [notice]);
-  useEffect(() => {
-    if (!state?.caseId) return;
-    if (firstCase.current !== state.caseId) {
-      tourOrigin.current = null;
-      setTourIndex(null);
-      spokenDraft.current = "";
-      setChatId(null);
-      setSelected([]);
-      recordFocus.current = null;
-      firstCase.current = state.caseId;
-    }
-  }, [state?.caseId]);
   function silence() {
     readRun.current += 1;
     stopSpeech?.();
@@ -576,30 +641,34 @@ function Workspace({ api, screen, navigation, children }) {
     setReading(null);
     setPreparingVoice(false);
   }
-  // Speech still being fetched must not start in another case or after signing out.
-  useEffect(
-    () => () => {
-      readRun.current += 1;
-      setReading(null);
-      setPreparingVoice(false);
-    },
-    [state?.caseId],
-  );
-  function move(n, tourNavigation = false) {
+  function stopAudio() {
+    voiceSession.current++;
+    voice?.stop?.({ discard: true });
+    silence();
+  }
+  // Back and Forward can leave a screen without using move().
+  useEffect(() => {
+    visibleChat.current = location?.chatId;
+    return () => {
+      visibleChat.current = null;
+      if (location) stopAudio();
+      else readRun.current++;
+    };
+  }, [state.caseId, location?.screen, location?.chatId]);
+  function move(n, tourNavigation = false, thread = chatId, replace = false) {
     setModal(null);
-    const returningToOrigin = !tourNavigation && tourOrigin.current?.routes[tourOrigin.current.index].name === n;
+    const returningToOrigin = !tourNavigation && tourOrigin.current?.screen === n;
     if (!tourNavigation && tourOrigin.current) {
-      navigation.reset(tourOrigin.current);
+      if (!location) navigation.reset(tourOrigin.current.state);
       tourOrigin.current = null;
       setTourIndex(null);
     }
-    if (n !== screen) {
-      voiceSession.current++;
-      voice?.stop?.({ discard: true });
-      silence();
+    if (n !== screen || (n === "Ask Tavomi" && thread !== chatId)) {
+      stopAudio();
     }
     if (n === "Take a Moment" && screen !== n && !returningToOrigin) beforePause.current = screen;
-    navigation.navigate(n);
+    if (!location) navigation.navigate(n);
+    else if (!tourNavigation) visit({ ...location, screen: n, chatId: thread, record: null }, replace);
   }
   function tourStep(index) {
     Keyboard.dismiss();
@@ -607,7 +676,7 @@ function Workspace({ api, screen, navigation, children }) {
     move(tourSteps[index].screen, true);
   }
   function startTour() {
-    if (!tourOrigin.current) tourOrigin.current = navigation.getState();
+    if (!tourOrigin.current) tourOrigin.current = { screen, state: navigation.getState() };
     if (screen === tourSteps[0].screen) {
       voiceSession.current++;
       void run(() => voice.stop({ discard: true }));
@@ -618,7 +687,7 @@ function Workspace({ api, screen, navigation, children }) {
   function endTour(finished) {
     const origin = tourOrigin.current;
     if (!origin) return;
-    const destination = finished ? "Overview" : origin.routes[origin.index].name;
+    const destination = finished ? "Overview" : origin.screen;
     focusAfterTour.current = true;
     Keyboard.dismiss();
     move(destination);
@@ -665,14 +734,22 @@ function Workspace({ api, screen, navigation, children }) {
   async function doAct(type, payload) {
     return run(() => act(type, payload));
   }
+  function openRecord(record) {
+    if (location && tourIndex === null) {
+      setModal(null);
+      const entry = visit({ ...location, record });
+      // The exact citation can include a private sheet name. Keep it in this workspace's memory.
+      if (entry && record.locator) sourceLocators.current.set(entry, record.locator);
+    } else setModal(record);
+  }
   function rowDetail(t) {
     recordFocus.current = {transactionId: t.id};
-    setModal({ type: "row", id: t.id });
+    openRecord({ type: "row", id: t.id });
   }
   function fileDetail(d, locator) {
     if (d) {
       recordFocus.current = {documentId: d.id};
-      setModal({ type: "file", id: d.id, locator });
+      openRecord({ type: "file", id: d.id, locator });
     }
   }
   function findFile(id, locator) {
@@ -770,7 +847,7 @@ function Workspace({ api, screen, navigation, children }) {
     withRequest.current = true;
     // Show the question and its progress in the chat at once.
     setChatId(pendingAsk.current.chat);
-    move("Ask Tavomi");
+    move("Ask Tavomi", false, pendingAsk.current.chat, location?.screen === "Ask Tavomi" && !location.chatId);
     try {
       const next = await doAct("ask", {
         question,
@@ -789,7 +866,7 @@ function Workspace({ api, screen, navigation, children }) {
         if (draftRef.current.trim() === question) saveDraft("");
         if (spokenDraft.current && question === spokenDraft.current) {
           spokenDraft.current = "";
-          void onRead(saved);
+          if (!location || visibleChat.current === chatOf(saved)) void onRead(saved);
         }
       }
     } finally {
@@ -904,7 +981,7 @@ function Workspace({ api, screen, navigation, children }) {
   function startChat() {
     setChatId(null);
     recordFocus.current = null;
-    go("Ask Tavomi");
+    move("Ask Tavomi", false, null);
   }
   function answerPage() {
     const thread = chatTurns();
@@ -991,7 +1068,9 @@ function Workspace({ api, screen, navigation, children }) {
       return (
         <FileManager
           state={state}
-          openArchive={archive && archive.id !== state.caseId ? () => run(() => api.openCase(archive.id)) : null}
+          routeFolder={location && tourIndex === null ? location.folderId : undefined}
+          onFolderChange={location && tourIndex === null ? folderId => visit({ ...location, folderId }) : undefined}
+          openArchive={archive && archive.id !== state.caseId ? () => run(() => selectCase(archive.id)) : null}
           onOpen={fileDetail}
           upload={addDocument}
           createFolder={name => doAct("createFolder", {name})}
@@ -1022,7 +1101,7 @@ function Workspace({ api, screen, navigation, children }) {
           state={state}
           openChat={(id) => {
             setChatId(id);
-            go("Ask Tavomi");
+            move("Ask Tavomi", false, id);
           }}
           newChat={startChat}
         />
@@ -1188,7 +1267,7 @@ function Workspace({ api, screen, navigation, children }) {
       title = "More";
       body = (
         <View>
-          <NavItem name="Switch workspace" icon="folder" go={() => run(api.showPicker)} />
+          <NavItem name="Switch workspace" icon="folder" go={() => run(showPicker)} />
           {!side && [...primary, ...secondary].map(([n, i]) => (
             <NavItem
               key={n}
@@ -1200,7 +1279,7 @@ function Workspace({ api, screen, navigation, children }) {
           ))}
           {!side && <NavItem name="Case tour" icon="help" go={startTour} />}
           <View style={{ borderTopColor: C.line, borderTopWidth: 1, marginTop: 8, paddingTop: 8 }}>
-            <WorkspaceExit isDemo={state.isDemo} onPress={() => run(api.signOut)} disabled={busy} />
+            <WorkspaceExit isDemo={state.isDemo} onPress={() => run(signOut)} disabled={busy} />
           </View>
         </View>
       );
@@ -1283,8 +1362,8 @@ function Workspace({ api, screen, navigation, children }) {
               label="Start again"
               disabled={busy}
               onPress={() => {
-                move("Overview");
-                void run(api.resetSample);
+                close();
+                void run(resetSample);
               }}
             />
           </View>
@@ -1369,7 +1448,7 @@ function Workspace({ api, screen, navigation, children }) {
           >
             {side ? (
               <View style={{ ...row, gap: 8, flex: 1, minWidth: 0 }}>
-                <Hit label="Switch workspace" onPress={() => run(api.showPicker)} disabled={busy}
+                <Hit label="Switch workspace" onPress={() => run(showPicker)} disabled={busy}
                   style={{ ...row, gap: 7, minHeight: 42, flexShrink: 1 }}>
                   <Icon name="folder" size={16} color={C.accent} />
                   <T size={13} weight="600" color={C.ink} numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -1383,7 +1462,7 @@ function Workspace({ api, screen, navigation, children }) {
                 </T>
               </View>
             ) : (
-              <Hit label="Switch workspace" onPress={() => run(api.showPicker)} disabled={busy}
+              <Hit label="Switch workspace" onPress={() => run(showPicker)} disabled={busy}
                 style={{ ...row, minHeight: 44, gap: 3, flexShrink: 1 }}>
                 {tightHeader ? <Mark size={32} /> : <Brand />}
                 <Icon name="down" size={12} color={C.muted} />
@@ -1505,7 +1584,7 @@ function Workspace({ api, screen, navigation, children }) {
               >
                 <PageMotion scene={screen}>
                   <renderContext.Provider value={screenBody}>
-                    {children(tourOrigin.current?.routes[tourOrigin.current.index].key)}
+                    {children(screen, tourOrigin.current?.screen)}
                   </renderContext.Provider>
                 </PageMotion>
               </TourScreen.Provider>

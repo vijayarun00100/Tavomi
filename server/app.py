@@ -1415,4 +1415,10 @@ def revoke_member(user_id: str, request: Request):
 
 web = Path(os.environ.get("TAVOMI_WEB_DIR", db.BASE / "dist"))
 if web.is_dir() and (web / "index.html").is_file():
+
+    @app.api_route("/workspaces", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/workspaces/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    def workspace_page():
+        return FileResponse(web / "index.html")
+
     app.mount("/", StaticFiles(directory=web, html=True), name="web")

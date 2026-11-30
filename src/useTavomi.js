@@ -7,6 +7,7 @@ import {effectiveVoiceProvider} from './voice';
 const origin = device.apiOrigin ?? (Platform.OS === 'web' ? '' : Platform.OS === 'android' ? 'http://10.0.2.2:8765' : 'http://127.0.0.1:8765');
 const baseFeatures = {wispr:false, groq:false, google:null, support:{recordings:[],contacts:supportContacts}};
 const idleVoice = {phase:'idle', status:'', needsKeyboard:false};
+export const agentRunActive = status => ['queued','running','retry_scheduled','waiting_for_user','waiting_for_approval'].includes(status);
 function readDrafts(raw, legacy) {
   if (!raw) return legacy ? { workspace: { text: legacy } } : {};
   try {
@@ -63,6 +64,9 @@ export function useTavomi() {
   const voiceProvider=effectiveVoiceProvider(features.voiceProvider);
   const [language,setDisplayLanguage]=useState('en'), [drafts,setDrafts]=useState({});
   const [questionProgress, setQuestionProgress] = useState(null);
+  const [agentRuns, setAgentRuns] = useState([]);
+  const agentRunsRef = useRef([]), runMutation = useRef(0);
+  agentRunsRef.current = agentRuns;
   const [voiceState,setVoiceState]=useState(idleVoice);
   // Audio callbacks update the meter independently of the workspace render cycle.
   const microphoneLevel = useRef(0);
@@ -98,6 +102,7 @@ export function useTavomi() {
     device.stopSpeech();device.stopRecordingPlayback();
     draftEntries.current={};setDrafts({});setCases([]);setState(null);setStage('welcome');setError('');
     setQuestionProgress(null);
+    setAgentRuns([]);
   }, [discardVoice,flushDrafts]);
   const handleError = useCallback((e, key) => {
     if (key !== token.current) return;
@@ -150,6 +155,7 @@ export function useTavomi() {
     draftKey.current=storageKey;
     draftEntries.current=readDrafts(saved,legacy);
     setQuestionProgress(null);
+    setAgentRuns(session.state.agentRuns || []);
     setDrafts(draftEntries.current);setState(session.state);setError('');
     return true;
   },[discardVoice,flushDrafts]);
@@ -208,6 +214,49 @@ export function useTavomi() {
     if(alive.current && token.current && data.caseId===activeCase.current){++updates.current;setState(data);return data;}
     throw new Error('The active workspace changed.');
   },[]);
+  const rememberRun = useCallback(snapshot => {
+    setAgentRuns(current => {
+      const prior = current.find(item => item.id === snapshot.id);
+      const events = new Map([...(prior?.events || []), ...snapshot.events].map(event => [event.sequence,event]));
+      return [{...snapshot, events:[...events.values()].sort((a,b)=>a.sequence-b.sequence).slice(-20)},
+        ...current.filter(item => item.id !== snapshot.id)].slice(0,30);
+    });
+  }, []);
+  const trackedRuns = agentRuns.filter(item => agentRunActive(item.status)).map(item => item.id).sort().join(',');
+  useEffect(() => {
+    if (!trackedRuns) return;
+    const controller = new AbortController();
+    const key = token.current, cid = activeCase.current;
+    let timer;
+    const current = () => !controller.signal.aborted && token.current === key && activeCase.current === cid;
+    async function poll() {
+      const mutation = runMutation.current;
+      await Promise.all(trackedRuns.split(',').map(async id => {
+        const cursor = agentRunsRef.current.find(item => item.id === id)?.cursor || 0;
+        try {
+          const snapshot = await request(`agent-runs/${id}/events?after=${cursor}`,key,undefined,false,cid,controller.signal);
+          if (!current() || mutation !== runMutation.current) return;
+          rememberRun(snapshot);
+          if (snapshot.status === 'succeeded') await refresh();
+        } catch (error) {
+          if (!current()) return;
+          if (error.expiredSession) handleError(error,key);
+          else if (!error.status) setAgentRuns(items => items.map(item => item.id === id ? {...item, offline:true} : item));
+        }
+      }));
+      if (current()) timer = setTimeout(poll,900);
+    }
+    void poll();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [trackedRuns,handleError,rememberRun,refresh]);
+  const controlRun = useCallback((id,command,body={}) => run(async key => {
+    runMutation.current++;
+    const cid = activeCase.current;
+    const data = await request(`agent-runs/${id}/${command}`,key,body,false,cid);
+    if (key === token.current && cid === activeCase.current) rememberRun(data);
+    if (data.status === 'succeeded') await refresh();
+    return data;
+  }), [run,rememberRun,refresh]);
   const progressId = questionProgress?.requestId;
   const progressCase = questionProgress?.caseId;
   useEffect(() => {
@@ -234,6 +283,14 @@ export function useTavomi() {
     const body={...payload,type};
     if(type==='ask'){
       if(isUrgent(body.question))throw new Error('Open Take a Moment for immediate support.');
+      if (features.agentRuns) {
+        const cid = activeCase.current;
+        const snapshot = await request('agent-runs',key,body,false,cid);
+        if (key !== token.current || cid !== activeCase.current) throw new Error('The active workspace changed.');
+        rememberRun(snapshot);
+        if (snapshot.status === 'succeeded') await refresh();
+        return {answerId:snapshot.answerId, runId:snapshot.id};
+      }
       setQuestionProgress({requestId: body.requestId, caseId: activeCase.current, chatId: body.chatId, question: body.question,
         selectedIds: body.selectedIds, message: 'Checking your records'});
     }
@@ -244,7 +301,7 @@ export function useTavomi() {
     } finally {
       if (alive.current && type === 'ask') setQuestionProgress(null);
     }
-  }, type!=='ask'),[apply,run]);
+  }, type!=='ask'),[apply,features.agentRuns,rememberRun,refresh,run]);
   const upload=useCallback((fictional=false, folderId=null, replaces=null)=>run(async key=>{
     const files=await device.pickDocument();
     if(!files?.length)return null;
@@ -426,7 +483,7 @@ export function useTavomi() {
     if (sample) return openCase(sample.id);
   },[signOut,startDemo,listCases,openCase]);
   const fetchSpeech=useCallback((answerId,part,textOnly=false)=>request('speech',token.current,{answerId,part,textOnly},false,activeCase.current),[]);
-  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,drafts,saveDraft,questionProgress,
+  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,drafts,saveDraft,questionProgress,agentRuns,controlRun,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

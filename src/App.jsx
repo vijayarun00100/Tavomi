@@ -30,7 +30,7 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
-import { useTavomi } from "./useTavomi";
+import { agentRunActive, useTavomi } from "./useTavomi";
 import { useWorkspaceLocation } from "./workspaceLocation";
 import { isUrgent, supportContacts, wantsSupport } from "./safety";
 import {
@@ -65,6 +65,7 @@ import {
   ExportPreview,
   Chats,
   PendingTurn,
+  AgentTurn,
   chatScopeLabel,
   chatOf,
   NoteEditor,
@@ -578,6 +579,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     [currentChatId, setChatId] = useState(null),
     [selected, setSelected] = useState([]),
     [failedTurns, setFailedTurns] = useState({}),
+    [detailRun, setDetailRun] = useState(null),
     [notice, setNotice] = useState(""),
     [reading, setReading] = useState(null),
     [preparingVoice, setPreparingVoice] = useState(false),
@@ -585,6 +587,12 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   const screen = location ? (tourIndex === null ? location.screen : tourSteps[tourIndex].screen) : nativeScreen;
   const chatId = location?.screen === "Ask Tavomi" ? location.chatId : currentChatId;
   const inChat = screen === "Ask Tavomi";
+  const latestRun = inChat ? api.agentRuns.find(item => item.chatId === chatId) : null;
+  const activeRun = ["succeeded", "support"].includes(latestRun?.status) ? null : latestRun;
+  const runWorking = activeRun && agentRunActive(activeRun.status);
+  const runReply = activeRun?.status === "waiting_for_user";
+  const runDetail = runWorking && detailRun === activeRun.id && ["queued", "running", "retry_scheduled"].includes(activeRun.status);
+  const runBlocksComposer = Boolean(runWorking && !runReply && !runDetail);
   const draftId = inChat ? chatDraftKey(chatId) : "workspace";
   const draft = drafts[draftId] || {};
   const turns = chatId ? (state.answers || []).filter(a => chatOf(a) === chatId) : [];
@@ -608,6 +616,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     shownTurn = useRef(null),
     freshAnswer = useRef(null),
     visibleChat = useRef(null),
+    finishedRuns = useRef(new Set()),
     withRequest = useRef(false);
   const busyRef = useRef(busy);
   busyRef.current = busy;
@@ -615,6 +624,29 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   const editDraft = text => saveDraft(draftId, { text });
   const clearSubmittedDraft = (key, question) => saveDraft(key, entry =>
     (entry.text || "").trim() === question ? { ...entry, text: "" } : entry);
+  useEffect(() => {
+    if (runReply) clearSubmittedDraft(draftId, activeRun.question);
+  }, [activeRun?.id, runReply]);
+  useEffect(() => {
+    for (const item of api.agentRuns) {
+      if (item.status === "support" && !finishedRuns.current.has(item.id)) {
+        finishedRuns.current.add(item.id);
+        saveDraft(chatDraftKey(item.chatId), { text: "" });
+        if (inChat && chatId === item.chatId) pause(true);
+      }
+      if (item.status !== "succeeded" || finishedRuns.current.has(item.id)) continue;
+      const saved = (state.answers || []).find(answer => answer.id === item.answerId);
+      if (!saved) continue;
+      finishedRuns.current.add(item.id);
+      const id = chatDraftKey(item.chatId);
+      clearSubmittedDraft(id, item.question);
+      const spoken = spokenDraft.current;
+      if (spoken?.id === id && spoken.text === item.question) {
+        spokenDraft.current = null;
+        if (inChat && chatId === item.chatId) void onRead(saved);
+      }
+    }
+  }, [api.agentRuns, state.answers]);
   function close() {
     if (!localModal && location?.record) closeRecord();
     else setModal(null);
@@ -804,15 +836,27 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     const question = String(raw || "").trim();
     if (!question || busyRef.current || withRequest.current) return;
     if (isUrgent(question)) {
+      if (runWorking) void run(() => api.controlRun(activeRun.id, "stop"));
       clearSubmittedDraft(draftId, question);
       pause(true);
       return;
     }
     if (wantsSupport(question)) {
+      if (runWorking) void run(() => api.controlRun(activeRun.id, "stop"));
       clearSubmittedDraft(draftId, question);
       setModal({type:"supportChoice"});
       return;
     }
+    if (runReply || runDetail) {
+      const data = runReply ? { interactionId: activeRun.interaction.id, text: question } : { text: question };
+      const result = await run(() => api.controlRun(activeRun.id, runReply ? "reply" : "detail", data));
+      if (result) {
+        setDetailRun(null);
+        clearSubmittedDraft(draftId, question);
+      }
+      return;
+    }
+    if (runWorking) return;
     if (
       /take a moment|pause (the )?case|need a break|ஒரு இடைவேளை|சிறிது இடைவெளி|சற்று ஓய்வு|थोड़ा रुक|विराम|ब्रेक चाहिए/i.test(
         question,
@@ -877,6 +921,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     move("Ask Tavomi", false, thread, location?.screen === "Ask Tavomi" && !location.chatId);
     try {
       const next = await act("ask", payload);
+      if (next.runId) clearSubmittedDraft(threadDraft, question);
       setFailedTurns(current => {
         if (!current[thread]) return current;
         const { [thread]: finished, ...remaining } = current;
@@ -1003,7 +1048,8 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           onVoice={onVoice}
           onPrepareExternalVoice={silence}
           voice={voice || {}}
-          busy={busy}
+          busy={busy || runBlocksComposer}
+          waitingForAnswer={runBlocksComposer}
           language={language}
           chooseLanguage={() => setModal({ type: "language" })}
           wide={wide}
@@ -1035,7 +1081,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           <Button small icon="chat" label="All chats" onPress={() => go("Chats")} />
           <Button small icon="plus" label="New chat" onPress={() => openChat(null)} />
         </View>
-        {!turns.length && !pending && !failed && (
+        {!turns.length && !pending && !failed && !activeRun && (
           <Empty
             icon="chat"
             title={selectedIds.length ? "Ask about these payments" : "New chat"}
@@ -1090,7 +1136,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             />
           </View>
         ))}
-        {(pending || failed) && (
+        {activeRun && <AgentTurn run={activeRun} busy={busy}
+          onControl={(command, body) => run(() => api.controlRun(activeRun.id, command, body))}
+          onDetail={() => { clearSubmittedDraft(draftId, activeRun.question); setDetailRun(activeRun.id); }} />}
+        {!activeRun && (pending || failed) && (
           <View
             onLayout={(e) => {
               scroll.current?.scrollTo({ y: threadTop.current + e.nativeEvent.layout.y, animated: false });

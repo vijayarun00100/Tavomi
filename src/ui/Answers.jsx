@@ -141,6 +141,41 @@ export function PendingTurn({ progress, failure, onRetry, busy }) {
     </View>
   );
 }
+export function AgentTurn({ run, busy, onControl, onDetail }) {
+  const pending = ['queued', 'running', 'retry_scheduled', 'waiting_for_user', 'waiting_for_approval'].includes(run.status);
+  const interaction = run.interaction;
+  const approval = run.status === 'waiting_for_approval' && interaction;
+  const clarify = run.status === 'waiting_for_user' && interaction;
+  const activity = [...new Map(run.events.map(item => [item.activity, item])).values()]
+    .sort((a, b) => a.sequence - b.sequence).slice(-5);
+  const message = run.offline ? 'Connection interrupted. Your question is saved.' : run.detail;
+  return (
+    <View testID="agent-run" accessibilityLiveRegion="polite" style={[box, { padding: 19, gap: 10 }]}>
+      <Kicker>{approval ? 'APPROVAL NEEDED' : clarify ? 'NEEDS YOUR ANSWER' : pending ? 'WORKING' : run.status.toUpperCase()}</Kicker>
+      <T size={20} weight="600">{run.question}</T>
+      {run.selectedIds?.length > 0 && <Tag label={chatScopeLabel(run.selectedIds)} />}
+      {!!message && <T color={C.muted}>{message}</T>}
+      {pending && !approval && !clarify && (activity.length ? activity.map((item, index) => (
+        <Step key={item.sequence} text={item.activity} running={index === activity.length - 1} />
+      )) : <Step text="Waiting to check your records" running />)}
+      {clarify && <T>{interaction.text} Reply in the question box below.</T>}
+      {approval && <View style={{ gap: 8 }}>
+        <T weight="600">{interaction.type === 'note' ? 'Save this visit note' : 'Change the family category to ' + interaction.category}</T>
+        {interaction.type === 'note' ? <><T weight="600">{interaction.title}</T><T>{interaction.text}</T></>
+          : interaction.payments.map(payment => <T key={payment.id}>{payment.name} · {payment.date} · {currency(payment.amountPaise)}</T>)}
+        <View style={wrap}>
+          <Button small kind="primary" label="Allow" disabled={busy} onPress={() => onControl('reply', { interactionId: interaction.id, approved: true })} />
+          <Button small label="Not now" disabled={busy} onPress={() => onControl('reply', { interactionId: interaction.id, approved: false })} />
+        </View>
+      </View>}
+      <View style={wrap}>
+        {pending && <Button small label="Stop" disabled={busy} onPress={() => onControl('stop')} />}
+        {['queued','running','retry_scheduled'].includes(run.status) && <Button small label="Add a detail" disabled={busy} onPress={onDetail} />}
+        {!pending && <Button small label="Retry" disabled={busy} onPress={() => onControl('retry')} />}
+      </View>
+    </View>
+  );
+}
 function AnswerCoverage({ coverage, documents, onFile }) {
   const files = new Map(documents.map(doc => [doc.id, doc]));
   const checked = coverage.checkedDocumentIds.map(id => files.get(id)?.name).filter(Boolean);

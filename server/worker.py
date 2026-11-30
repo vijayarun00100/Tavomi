@@ -1,6 +1,7 @@
 """Lease-backed extraction shared by the standalone worker and local development server."""
 
 import logging
+import os
 import time
 import uuid
 from contextlib import contextmanager
@@ -62,6 +63,9 @@ def current_answers(connection, user_id, case_id, case):
     prior = []
     for old in answers:
         if old.get("_revision", 0) != revision:
+            if old.get("answerMode") == "action":
+                prior.append(old)
+                continue
             scoped_case = case_for_selection(case, old.get("selectedIds"))
             if old.get("answerMode") == "agent":
                 new = refresh_agent_answer(old, scoped_case)
@@ -366,5 +370,11 @@ def run(stop=None):
 
 
 if __name__ == "__main__":
+    from . import runs
+
+    logging.basicConfig(level=os.getenv("TAVOMI_LOG_LEVEL", "WARNING"))  # DEBUG shows the commands the AI runs
     db.init("tavomi_worker")
+    if os.getenv("TAVOMI_AGENT_RUNS", "0") == "1":
+        for number in range(runs.QUESTION_THREADS):
+            Thread(target=runs.run, daemon=True, name=f"agent-runs-{number}").start()
     run()

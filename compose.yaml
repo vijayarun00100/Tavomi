@@ -11,6 +11,8 @@ x-backend: &backend
     REDIS_URL: redis://redis:6379/0
     TAVOMI_FILES_DIR: /data/uploads
     TAVOMI_INLINE_WORKER: "0"
+    TAVOMI_AGENT_RUNS: ${TAVOMI_AGENT_RUNS:-1}
+    TAVOMI_LOG_LEVEL: ${TAVOMI_LOG_LEVEL:-WARNING}
     TAVOMI_HOSTED_VISION: ${TAVOMI_HOSTED_VISION:-${TAVOMI_HOSTED_DEMO_VISION:-0}}
     TAVOMI_RECORDINGS_MANIFEST: /resources/recordings.json
     TAVOMI_DIRECTORY: /resources/directory.json
@@ -74,6 +76,8 @@ services:
       AI_PROVIDER: ${AI_PROVIDER:-}
       GLOO_API_KEY: ${GLOO_API_KEY:-}
       GLOO_MODEL: ${GLOO_MODEL:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
     command: ["python", "-m", "server.worker"]
   postgres:
     image: postgres:16-alpine

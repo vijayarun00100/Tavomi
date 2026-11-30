@@ -113,6 +113,7 @@ function QuestionEditor({
   canSend,
   wide,
   toolbar,
+  placeholder = "Type your question…",
 }) {
   const [height, setHeight] = useState(44);
   const [focused, setFocused] = useState(false);
@@ -140,7 +141,7 @@ function QuestionEditor({
         onChangeText={setQuestion}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        placeholder="Type your question…"
+        placeholder={placeholder}
         placeholderTextColor="#66718a"
         selectionColor={C.accent}
         underlineColorAndroid="transparent"
@@ -241,6 +242,7 @@ export function Composer({
   compact = false,
   hasRecords = true,
   isSample = false,
+  waitingForAnswer = false,
 }) {
   const shortcuts = isSample ? sampleExamples : examples;
   const input = useRef(null);
@@ -286,9 +288,10 @@ export function Composer({
   const editor = showEditor && (
     <QuestionEditor
       input={input}
-      question={question}
+      question={waitingForAnswer ? "" : question}
       setQuestion={setQuestion}
       disabled={disabled}
+      placeholder={waitingForAnswer ? "Question in progress…" : undefined}
       canSend={canSend}
       send={() => {
         if (canSend) onAsk(question);

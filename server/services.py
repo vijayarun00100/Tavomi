@@ -84,7 +84,7 @@ def is_urgent(text):
 
 
 def contains_support_phrase(text, groups):
-    value = unicodedata.normalize("NFKC", str(text or "")).casefold().replace("’", "'")
+    value = unicodedata.normalize("NFKC", str(text or "")).casefold().replace("’", "").replace("'", "")
     return any(phrase in value for group in groups for phrase in SAFETY[group])
 
 

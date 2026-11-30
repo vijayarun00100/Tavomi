@@ -147,7 +147,7 @@ export function openPrivateFile(url, token, name) {
     return headers['Content-Type'] || headers['content-type'];
   });
 }
-export function exportText(text, name = 'visit-note.txt') { return saveTemp(name, 'text/plain', async path => { await BlobUtil.fs.writeFile(path, text, 'utf8'); }); }
+export function exportText(text, name = 'visit-note.txt', mime = 'text/plain') { return saveTemp(name, mime, async path => { await BlobUtil.fs.writeFile(path, text, 'utf8'); }); }
 export async function copyText(text) { Clipboard.setString(String(text)); }
 export async function getValue(key) {
   const entry = await Keychain.getGenericPassword({service: 'com.tavomi.' + key});

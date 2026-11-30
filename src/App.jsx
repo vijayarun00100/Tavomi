@@ -47,6 +47,7 @@ import {
   wrap,
 } from "./ui/Design";
 import { Composer, Overview, languages } from "./ui/Overview";
+import { Transactions } from "./ui/TransactionDashboard";
 import { RecordingDock } from "./ui/VoiceStage";
 import {
   Empty,
@@ -55,7 +56,6 @@ import {
   Tag,
   TransactionDetail,
   TransactionRow,
-  Transactions,
   categories,
   day,
   purposes,
@@ -1084,6 +1084,9 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     if (n === "Transactions")
       return (
         <Transactions
+          headingRef={pageHeading}
+          onAddDocument={() => addDocument()}
+          exportText={(...args) => run(() => exportText(...args))}
           state={state}
           onOpen={rowDetail}
           selected={selected}
@@ -1519,7 +1522,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             <View
               style={{ width: "100%", maxWidth: 1240, gap: wide ? 19 : 15 }}
             >
-              <View
+              {screen !== "Transactions" && <View
                 style={{
                   ...row,
                   alignItems: "center",
@@ -1542,16 +1545,16 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
                     {screen === "Overview" && !side && state.caseName ? state.caseName : description}
                   </T>
                 </View>
-                {(screen === "Transactions" || (screen === "Overview" && Boolean(state.documents?.length || state.transactions?.length))) && (
+                {(screen === "Overview" && Boolean(state.documents?.length || state.transactions?.length)) && (
                   <Button
                     label={side ? "Add document" : "Add file"}
                     icon="plus"
-                    kind={screen === "Overview" ? "light" : "primary"}
+                    kind="light"
                     small={!side}
                     onPress={() => addDocument()}
                   />
                 )}
-              </View>
+              </View>}
               {!!(error || notice) && (
                 <View
                   accessibilityLiveRegion="polite"

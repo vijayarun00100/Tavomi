@@ -83,6 +83,12 @@ export function T({
   );
 }
 const paths = {
+  calendar: "M4 5h16v16H4z M4 10h16 M8 3v5 M16 3v5",
+  download: "M12 3v12 M7 10l5 5 5-5 M4 16v4h16v-4",
+  filter: "M3 5h18l-7 8v5l-4 2v-7z",
+  inflow: "M18 5 6 17 M6 8v9h9",
+  outflow: "M6 18 18 6 M9 6h9v9",
+  repeat: "M3 10a6 6 0 016-6h10 M16 1l3 3-3 3 M21 14a6 6 0 01-6 6H5 M8 17l-3 3 3 3",
   grid: "M3.5 3.5h7v7h-7z M13.5 3.5h7v7h-7z M3.5 13.5h7v7h-7z M13.5 13.5h7v7h-7z",
   folder:
     "M3 7V5.5A1.5 1.5 0 014.5 4h5l2.5 3h7.5a1.5 1.5 0 011.5 1.5v10a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18.5V7z",

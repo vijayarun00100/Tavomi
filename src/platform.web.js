@@ -222,8 +222,8 @@ export async function openPrivateFile(url, token, name) {
   if (!res.ok) throw new Error('This document could not be opened with your current access.');
   download(await res.blob(), name || 'document');
 }
-export async function exportText(text, name = 'visit-note.txt') {
-  download(new Blob([text], {type: 'text/plain;charset=utf-8'}), name);
+export async function exportText(text, name = 'visit-note.txt', mime = 'text/plain') {
+  download(new Blob([text], {type: mime + ';charset=utf-8'}), name);
 }
 export function copyText(text) { return navigator.clipboard.writeText(text); }
 export async function getValue(key) { return localStorage.getItem('tavomi:' + key); }

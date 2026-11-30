@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { TextInput, View } from "react-native";
 import { TourControl } from "./CaseTour";
 import {
@@ -93,7 +93,7 @@ export const chartColors = [
   "#5146c9", "#00789d", "#8951b9", "#284778", "#356bb4", "#507f90",
 ];
 
-function tint(t) {
+export function transactionTint(t) {
   if (t.category === "gold" || t.category === "repair") return [C.lavender, C.accent, "gold"];
   if (t.direction === "credit") return ["#e8f6fa", "#126781", "wallet"];
   if (t.category === "stocks") return ["#eaf1fb", "#36598d", "bank"];
@@ -202,7 +202,7 @@ export function DocumentRow({ doc, onPress, last = false }) {
     </Hit>
   );
 }
-function hasDocumentMatch(transaction) {
+export function hasDocumentMatch(transaction) {
   return transaction.status === "documented" && transaction.evidence?.some(
     item => item.documentId && item.documentId !== transaction.documentId && item.category === transaction.category,
   );
@@ -215,7 +215,7 @@ export function TransactionRow({
   checked = false,
   last = false,
 }) {
-  const [bg, fg, icon] = tint(item);
+  const [bg, fg, icon] = transactionTint(item);
   const matched = hasDocumentMatch(item);
   return (
     <View
@@ -485,276 +485,6 @@ export function FileManager({ state, onOpen, upload, demoReceipt, resetSample, b
                 : "Add a statement or receipt to begin."
             }
           />
-        )}
-      </Panel>
-    </View>
-  );
-}
-function totals(list) {
-  return list.reduce(
-    (a, t) => {
-      const v = Math.abs(t.amountPaise || 0);
-      if (t.direction === "credit") a.credits += v;
-      else a.debits += v;
-      return a;
-    },
-    { debits: 0, credits: 0 },
-  );
-}
-export function Transactions({
-  state,
-  onOpen,
-  selected,
-  setSelected,
-  recategorize,
-  askSelected,
-  busy,
-}) {
-  const [category, setCategory] = useState("all"),
-    [q, setQ] = useState(""),
-    [year, setYear] = useState("all"),
-    [month, setMonth] = useState("all"),
-    [matchedOnly, setMatchedOnly] = useState(false),
-    [rowLimit, setRowLimit] = useState(30),
-    [groupBy, setGroupBy] = useState("purpose"),
-    [bar, setBar] = useState(null);
-  const rows = state.transactions || [];
-  const pool = useMemo(
-    () =>
-      rows.filter(
-        (t) =>
-          (category === "all" || t.category === category) &&
-          (year === "all" || t.date?.slice(0, 4) === year) &&
-          (month === "all" || t.date?.slice(0, 7) === month) &&
-          (!matchedOnly || hasDocumentMatch(t)) &&
-          [t.name, t.reference, t.date, purpose(t)]
-            .join(" ")
-            .toLowerCase()
-            .includes(q.toLowerCase()),
-      ),
-    [rows, category, q, year, month, matchedOnly],
-  );
-  const categoryKeys = Array.from(
-    new Set(rows.map((t) => t.category).filter(Boolean)),
-  );
-  const months = Array.from(
-    new Set(rows.map((t) => t.date?.slice(0, 7)).filter(Boolean)),
-  ).sort();
-  const years = Array.from(new Set(months.map(m => m.slice(0, 4)))).reverse();
-  const shownMonths = months.length <= 12 ? months : months.filter(m => m.startsWith(year + "-"));
-  const setFilter = (setter, value) => {
-    setter(value);
-    setBar(null);
-    setRowLimit(30);
-  };
-  const groupKey = (t) => groupBy === "month" ? t.date?.slice(0, 7) || "undated" : t.category || "unknown";
-  const groupLabel = (k) => groupBy === "month" ? monthLabel(k) : purposes[k] || k;
-  const display = pool.filter((t) => !bar || (isSpending(t) && groupKey(t) === bar));
-  const selectedRows = rows.filter((t) => selected.includes(t.id));
-  const highlighted = totals(selectedRows);
-  const chart = Object.entries(
-    pool
-      .filter(isSpending)
-      .reduce((g, t) => {
-        const key = groupKey(t);
-        g[key] = (g[key] || 0) + Math.abs(t.amountPaise);
-        return g;
-      }, {}),
-  ).filter(([,value]) => value > 0).sort((a, b) => groupBy === "month" ? a[0].localeCompare(b[0]) : b[1] - a[1]);
-  const largest = chart.reduce((max, [,value]) => Math.max(max, value), 0);
-  const range = pool
-    .map((t) => t.date)
-    .filter(Boolean)
-    .sort();
-  return (
-    <View style={{ gap: 16 }}>
-      <Panel title="Filter transactions">
-        <TourControl screen="Transactions">
-          <TextInput
-            accessibilityLabel="Search transactions"
-            placeholder="Search a name, reference or date"
-            placeholderTextColor={C.muted}
-            value={q}
-            onChangeText={(v) => setFilter(setQ, v)}
-            style={field}
-          />
-        </TourControl>
-        <T size={12} weight="600" color={C.muted}>
-          Purpose
-        </T>
-        <View style={wrap}>
-          {["all", ...categoryKeys].map((k) => (
-            <Button
-              small
-              key={k}
-              label={k === "all" ? "All purposes" : purposes[k] || k}
-              selected={category === k}
-              onPress={() => setFilter(setCategory, k)}
-            />
-          ))}
-        </View>
-        {rows.some(hasDocumentMatch) && <Button small label="Document matched" selected={matchedOnly}
-          onPress={() => setFilter(setMatchedOnly, !matchedOnly)} />}
-        {months.length > 12 && <>
-          <T size={12} weight="600" color={C.muted}>Year</T>
-          <View style={wrap}>
-            {["all", ...years].map(y => <Button small key={y} label={y === "all" ? "All years" : y}
-              selected={year === y} onPress={() => { setFilter(setYear, y); setMonth("all"); }} />)}
-          </View>
-        </>}
-        {!!shownMonths.length && (
-          <>
-            <T size={12} weight="600" color={C.muted}>
-              Period
-            </T>
-            <View style={wrap}>
-              {["all", ...shownMonths].map((m) => (
-                <Button
-                  small
-                  key={m}
-                  label={
-                    m === "all"
-                      ? "All dates"
-                      : new Date(m + "-15T12:00:00").toLocaleDateString(
-                          "en-IN",
-                          { month: "short", year: "numeric" },
-                        )
-                  }
-                  selected={m === month}
-                  onPress={() => setFilter(setMonth, m)}
-                />
-              ))}
-            </View>
-          </>
-        )}
-      </Panel>
-      {!!chart.length && (
-        <Panel title={groupBy === "month" ? "Debits by month" : "Debits by recorded purpose"}>
-          <View style={wrap}>
-            <Button small label="By purpose" selected={groupBy === "purpose"} onPress={() => setFilter(setGroupBy, "purpose")} />
-            <Button small label="By month" selected={groupBy === "month"} onPress={() => setFilter(setGroupBy, "month")} />
-          </View>
-          <T color={C.muted} size={12}>
-            {day(range[0], true)} – {day(range[range.length - 1], true)} · Tap a
-            bar to see its payments.
-          </T>
-          {pool.some(t => t.category === "internal") && <T size={12} color={C.muted}>Transfers between your own accounts are excluded from this chart.</T>}
-          {chart.map(([k, n], i) => (
-            <Hit
-              label={
-                groupLabel(k) + ", " + currency(n) + ". View payments"
-              }
-              selected={bar === k}
-              onPress={() => { setBar(bar === k ? null : k); setRowLimit(30); }}
-              key={k}
-              style={{ gap: 5, paddingVertical: 3 }}
-            >
-              <View style={{ ...row, justifyContent: "space-between" }}>
-                <T size={13} weight="600">
-                  {groupLabel(k)}
-                </T>
-                <T size={13}>{currency(n)}</T>
-              </View>
-              <View
-                style={{
-                  height: 9,
-                  borderRadius: 5,
-                  backgroundColor: C.pale,
-                  overflow: "hidden",
-                }}
-              >
-                <View
-                  style={{
-                    height: 9,
-                    width: Math.max((n / largest) * 100, 1) + "%",
-                    borderRadius: 5,
-                    backgroundColor: chartColors[i % chartColors.length],
-                  }}
-                />
-              </View>
-            </Hit>
-          ))}
-        </Panel>
-      )}
-      <Panel
-        title={
-          bar ? groupLabel(bar) + " debit rows" : "Matching transactions"
-        }
-        action={
-          bar ? (
-            <Button
-              label="Clear chart filter"
-              small
-              kind="quiet"
-              onPress={() => setBar(null)}
-            />
-          ) : null
-        }
-      >
-        {display.slice(0, rowLimit)
-          .map((t) => (
-            <TransactionRow
-              key={t.id}
-              item={t}
-              onOpen={onOpen}
-              onToggle={() =>
-                setSelected(
-                  selected.includes(t.id)
-                    ? selected.filter((x) => x !== t.id)
-                    : [...selected, t.id],
-                )
-              }
-              checked={selected.includes(t.id)}
-            />
-          ))}
-        {display.length > rowLimit && <Button small label={`Show ${Math.min(display.length - rowLimit, 30)} more transactions`}
-          onPress={() => setRowLimit(limit => limit + 30)} />}
-        {!display.length && (
-          <Empty
-            icon="search"
-            title="No matching transactions"
-            body="Adjust the filters or add another document."
-          />
-        )}
-        {!!selectedRows.length && (
-          <View
-            style={{
-              gap: 8,
-              backgroundColor: C.pale,
-              padding: 13,
-              borderRadius: 8,
-            }}
-          >
-            <T weight="600">
-              {selectedRows.length} selected · Debits{" "}
-              {currency(highlighted.debits)} · Credits{" "}
-              {currency(highlighted.credits)}
-            </T>
-            <T size={12} color={C.muted}>
-              Net debit {currency(highlighted.debits - highlighted.credits)}. A
-              category correction is recorded as a family note.
-            </T>
-            <View style={wrap}>
-              <Button
-                small
-                label="Ask about selection"
-                icon="chat"
-                onPress={askSelected}
-                disabled={busy}
-              />
-              <Button
-                small
-                label="Change category"
-                disabled={busy}
-                onPress={recategorize}
-              />
-              <Button
-                small
-                label="Clear selection"
-                onPress={() => setSelected([])}
-              />
-            </View>
-          </View>
         )}
       </Panel>
     </View>

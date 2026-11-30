@@ -114,7 +114,7 @@ class TavomiMedia(private val context: ReactApplicationContext) : ReactContextBa
     finally { recorder?.release(); recorder = null; file = null; writer = null; measuredLevel = 0.0 }
   }
 
-  @ReactMethod fun speak(text: String, language: String, requestId: String, promise: Promise) {
+  @ReactMethod fun speak(text: String, language: String, requestId: String, rate: Double, promise: Promise) {
     UiThreadUtil.runOnUiThread {
       fun say() {
         val engine = tts
@@ -127,6 +127,7 @@ class TavomiMedia(private val context: ReactApplicationContext) : ReactContextBa
           @Deprecated("Deprecated in Java")
           override fun onError(utteranceId: String?) { emit("speechError", utteranceId.orEmpty()) }
         })
+        engine.setSpeechRate(rate.coerceIn(0.5, 1.5).toFloat())
         val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, requestId)
         if (result == TextToSpeech.ERROR) promise.reject("voice", "The device could not speak this answer.") else promise.resolve(true)
       }

@@ -160,7 +160,6 @@ export function Transactions({ state, headingRef, onAddDocument, exportText, onO
   }
   function pick(type, key) {
     setDrill(current => current?.type === type && current.key === key ? null : {type, key});
-    if (!dual) setTab("activity");
   }
   const dateOptions = years.length > 1 && year === all && months.length > 12 ? [] : months.filter(m => year === all || m.startsWith(year + "-"));
   const dates = openPanel === "dates" && (
@@ -214,7 +213,7 @@ export function Transactions({ state, headingRef, onAddDocument, exportText, onO
   }
   const metrics = { amountSize, small: smallMetrics, stacked };
   const summary = <View style={stacked ? box : { flexDirection: "row", gap: phone ? 7 : 12 }}>
-    <SummaryTile {...metrics} first title="Total activity" icon="arrows" value={gross} comparison={changeFrom(gross, previous && previous.debit + previous.credit)} detail={countLabel(pool.length, "transaction")} color={C.accent} tint={C.lavender}/>
+    <SummaryTile {...metrics} first title="Net movement" icon="arrows" value={totals.credit - totals.debit} detail={countLabel(pool.length, "transaction")} color={C.accent} tint={C.lavender}/>
     <SummaryTile {...metrics} title="Money in" icon="inflow" value={totals.credit} comparison={changeFrom(totals.credit, previous?.credit)} detail={countLabel(totals.creditCount, "credit")} color="#136b57" tint="#e8f5ef"/>
     <SummaryTile {...metrics} title="Money out" icon="outflow" value={totals.debit} comparison={changeFrom(totals.debit, previous?.debit)} detail={countLabel(totals.debitCount, "debit")} color="#90522e" tint="#fcf0e7"/>
   </View>;
@@ -233,6 +232,7 @@ export function Transactions({ state, headingRef, onAddDocument, exportText, onO
     <SpendingBreakdown entries={chartEntries} groupBy={groupBy} onGroupChange={v => apply(setGroupBy, v)}
       activeKey={activeGroup?.key} onPick={key => pick("chart", key)} hasInternal={pool.some(t => t.direction === "debit" && t.category === "internal")} formatAmount={currency}/>
     <Repeats entries={repeats} onPick={key => pick("repeat", key)} activeKey={activeRepeat?.key}/>
+    {!dual && drill && <Button small label="View matching payments" onPress={() => setTab("activity")} />}
   </View>;
   return <View style={{ gap: phone ? 13 : 20 }} onLayout={event => {
     const w = Math.round(event.nativeEvent.layout.width);

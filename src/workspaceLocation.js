@@ -7,6 +7,7 @@ const screens = {
   Transactions: "transactions",
   Chats: "chats",
   "Visit notes": "visit-notes",
+  "Case guide": "case-guide",
   "Case settings": "settings",
   "Take a Moment": "take-a-moment",
   "Ask Tavomi": "chats",

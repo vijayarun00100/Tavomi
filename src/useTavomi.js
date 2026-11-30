@@ -475,6 +475,25 @@ export function useTavomi() {
     await Promise.all([device.setValue('session',null),device.setValue('entry',null)]);
     if (!await revoke) setError('You signed out on this device. Tavomi could not confirm the server sign-out.');
   }),[run,clearSession]);
+  const inviteFamily = useCallback(() => run(key => request('cases/invite',key,{},false,activeCase.current)), [run]);
+  const joinFamily = useCallback(inviteToken => run(async key => {
+    const data = await request('cases/join',key,{inviteToken});
+    if (await switchCase({token:key,state:data})) {
+      setStage('workspace');
+      await listCases(key);
+      return data;
+    }
+    return null;
+  }), [run,switchCase,listCases]);
+  const familyMembers = useCallback(() => request('cases/members',token.current,undefined,false,activeCase.current), []);
+  const removeFamily = useCallback(id => run(async key => {
+    const response = await fetch(origin + '/api/cases/members/' + encodeURIComponent(id), { method:'DELETE',
+      headers:{Authorization:'Bearer '+key,'X-Tavomi-Case':activeCase.current || ''} });
+    if (!response.ok) throw new Error((await response.json().catch(()=>({}))).detail || 'Could not remove access.');
+    return true;
+  }), [run]);
+  const unlockPdf = useCallback((id,password,folderId) => run(async key =>
+    apply(await request(`files/${encodeURIComponent(id)}/unlock`,key,{password,folderId},false,activeCase.current))), [apply,run]);
   // A guest's records live with the guest session, so a new session is a clean sample.
   const resetSample=useCallback(async()=>{
     await signOut();
@@ -486,5 +505,6 @@ export function useTavomi() {
   return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,drafts,saveDraft,questionProgress,agentRuns,controlRun,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
-    exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};
+    exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback,
+    inviteFamily,joinFamily,familyMembers,removeFamily,unlockPdf};
 }

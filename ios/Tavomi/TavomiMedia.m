@@ -72,7 +72,7 @@ RCT_EXPORT_METHOD(stopCapture:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromi
   resolve(path);
 }
 
-RCT_EXPORT_METHOD(speak:(NSString *)text language:(NSString *)language requestId:(NSString *)requestId resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+RCT_EXPORT_METHOD(speak:(NSString *)text language:(NSString *)language requestId:(NSString *)requestId rate:(double)rate resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   AVSpeechSynthesisVoice *voice = [AVSpeechSynthesisVoice voiceWithLanguage:language];
   if (!voice || ![voice.language.lowercaseString hasPrefix:[[language componentsSeparatedByString:@"-"].firstObject lowercaseString]]) {
     reject(@"voice", @"Install a speech voice for this language in device settings.", nil); return;
@@ -81,6 +81,7 @@ RCT_EXPORT_METHOD(speak:(NSString *)text language:(NSString *)language requestId
   [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
   [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback error:nil];
   AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
+  utterance.rate = AVSpeechUtteranceDefaultSpeechRate * fmax(0.5, fmin(rate, 1.5));
   self.synthesizer.delegate = self; self.spoken = utterance; self.speechId = requestId;
   utterance.voice = voice;
   [self.synthesizer speakUtterance:utterance]; resolve(@YES);

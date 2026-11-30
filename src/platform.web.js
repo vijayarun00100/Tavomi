@@ -159,7 +159,7 @@ export async function stopVoice({discard = false, atLimit = false} = {}) {
   }
 }
 
-export async function speak(text, language, onEnd) {
+export async function speak(text, language, onEnd, rate = 1) {
   stopRecordingPlayback();
   const synth = window.speechSynthesis;
   if (!synth) throw new Error('Spoken answers are unavailable in this browser.');
@@ -179,15 +179,17 @@ export async function speak(text, language, onEnd) {
   const utterance = new SpeechSynthesisUtterance(String(text));
   utterance.lang = locale;
   utterance.voice = voice;
+  utterance.rate = rate;
   utterance.onend = () => onEnd?.();
   utterance.onerror = event => { if (event.error !== 'interrupted' && event.error !== 'canceled') onEnd?.(new Error('Speech playback could not finish.')); };
   synth.speak(utterance);
 }
 export function stopSpeech() { window.speechSynthesis?.cancel(); }
-export async function playRecording(url, onEnd) {
+export async function playRecording(url, onEnd, rate = 1) {
   stopSpeech();
   stopRecordingPlayback();
   playback = new Audio(url.startsWith('/') ? apiOrigin + url : url);
+  playback.playbackRate = rate;
   playback.onended = () => onEnd?.();
   playback.onerror = () => onEnd?.(new Error('This recording could not be played.'));
   await playback.play();

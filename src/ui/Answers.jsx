@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, TextInput, View } from "react-native";
-import Svg, { Circle } from "react-native-svg";
+import { ActivityIndicator, Linking, Platform, Share, TextInput, View } from "react-native";
 import { isUrgent, wantsSupport } from "../safety";
+import { AnswerBlocks, Donut } from "./AnswerBlocks";
 import { TourControl } from "./CaseTour";
 import { useMotionAllowed } from "./Motion";
 import {
@@ -36,10 +36,30 @@ export function masked(text = "") {
     .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "[email masked]")
     .replace(/\b(?:\d[ -]?){10,18}\b/g, "[number masked]");
 }
+const listItems = (a) => (a.blocks || []).flatMap((block) => (block.type === "list" ? block.items : []));
+
+// A checked answer has already said everything, so what it rests on is listed once: each payment and file a single time.
+function answerSources(a) {
+  const sections = a.sections || [];
+  if (!a.blocks?.length) return sections;
+  // A list block already opens the source of each of its items.
+  const listed = new Set(listItems(a).map((item) => item.documentId + "|" + item.locator));
+  const citations = sections.flatMap((s) => s.citations || []).filter((c) => !listed.has(c.documentId + "|" + c.locator));
+  const merged = {
+    title: "Sources",
+    transactionIds: [...new Set(sections.flatMap((s) => s.transactionIds || []))],
+    citations: [...new Map(citations.map((c) => [c.documentId + "|" + c.locator, c])).values()],
+    offerSampleReceipt: sections.some((s) => s.offerSampleReceipt),
+    // The next-steps block already links its own institution page.
+    sourceUrl: a.blocks.some((block) => block.url) ? "" : sections.map((s) => s.sourceUrl || s.url).find(Boolean),
+  };
+  const empty = !merged.transactionIds.length && !merged.citations.length && !merged.offerSampleReceipt && !merged.sourceUrl;
+  return empty ? [] : [merged];
+}
 export function answerText(a, state = {}) {
   const rows = new Map((state.transactions || []).map((t) => [t.id, t]));
   const files = new Map((state.documents || []).map((d) => [d.id, d.name]));
-  const sections = (a.sections || []).map((s) => {
+  const sections = answerSources(a).map((s) => {
     const citations = (s.transactionIds || []).flatMap((id) => {
       const t = rows.get(id);
       if (!t) return [];
@@ -72,10 +92,12 @@ export function answerText(a, state = {}) {
       [files.get(source.documentId) || source.label || "Source record", source.locator]
         .filter(Boolean).join(" · "),
     );
-    return [s.title, s.text, ...citations, ...documents].filter(Boolean).join("\n");
+    return [...(a.blocks?.length ? [] : [s.title, s.text]), ...citations, ...documents].filter(Boolean).join("\n");
   });
   return masked(
-    [a.question, sections.length ? "" : a.summary, ...sections, a.coverage?.notice]
+    [a.question, sections.length && !a.blocks?.length ? "" : a.summary,
+      listItems(a).map((item) => [item.group, item.title, item.detail, item.next].filter(Boolean).join(" · ")).join("\n"),
+      ...sections, a.coverage?.notice]
       .filter(Boolean)
       .join("\n\n"),
   );
@@ -129,7 +151,7 @@ export function PendingTurn({ progress, failure, onRetry, busy }) {
         <Kicker>{progress ? "WORKING" : "ANSWER UNAVAILABLE"}</Kicker>
       </View>
       <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>{progress?.question ?? failure.payload.question}</T>
-      <Tag label={chatScopeLabel(progress?.selectedIds ?? failure?.payload.selectedIds)} />
+      {(progress?.selectedIds ?? failure?.payload.selectedIds)?.length > 0 && <Tag label={chatScopeLabel(progress?.selectedIds ?? failure?.payload.selectedIds)} />}
       {progress ? steps.map((step, i) => (
         <Step key={i} text={step} running={i === steps.length - 1} />
       )) : (
@@ -220,98 +242,7 @@ function Trail({ steps }) {
     </View>
   );
 }
-export function Donut({ parts, active, onPick }) {
-  const total = parts.reduce((n, p) => n + p.value, 0);
-  if (!total) return null;
-  const radius = 44,
-    perimeter = 2 * Math.PI * radius;
-  let used = 0;
-  return (
-    <View style={{ ...row, flexWrap: "wrap", gap: 20, paddingVertical: 7 }}>
-      <View
-        style={{
-          width: 112,
-          height: 112,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Svg
-          width={112}
-          height={112}
-          viewBox="0 0 112 112"
-          accessibilityLabel="Category share chart"
-        >
-          {parts.map((p, i) => {
-            const len = (perimeter * p.value) / total,
-              offset = used;
-            used += len;
-            return (
-              <Circle
-                key={p.key}
-                cx="56"
-                cy="56"
-                r={radius}
-                fill="none"
-                stroke={chartColors[i % chartColors.length]}
-                strokeWidth={active === p.key ? 16 : 12}
-                strokeDasharray={[
-                  Math.max(0.01, len - (parts.length > 1 ? 1.8 : 0)),
-                  perimeter,
-                ]}
-                strokeDashoffset={-offset}
-                rotation="-90"
-                origin="56,56"
-                onPress={() => onPick(p.key)}
-              />
-            );
-          })}
-        </Svg>
-        <View
-          pointerEvents="none"
-          style={{ position: "absolute", alignItems: "center" }}
-        >
-          <T size={10} color={C.muted}>
-            Debits
-          </T>
-          <T size={14} weight="700">
-            {currency(total)}
-          </T>
-        </View>
-      </View>
-      <View style={{ gap: 5, flex: 1, minWidth: 140 }}>
-        {parts.map((p, i) => (
-          <Hit
-            key={p.key}
-            label={p.label + ", " + currency(p.value) + ". Show source rows"}
-            selected={active === p.key}
-            onPress={() => onPick(p.key)}
-            style={{ ...row, gap: 8, paddingVertical: 5 }}
-          >
-            <View
-              style={{
-                width: 9,
-                height: 9,
-                borderRadius: 3,
-                backgroundColor: chartColors[i % chartColors.length],
-              }}
-            />
-            <T
-              size={12}
-              weight={active === p.key ? "700" : "400"}
-              style={{ flex: 1 }}
-            >
-              {p.label}
-            </T>
-            <T size={12} weight="600">
-              {currency(p.value)}
-            </T>
-          </Hit>
-        ))}
-      </View>
-    </View>
-  );
-}
+
 export function Answer({
   answer: a,
   state,
@@ -367,6 +298,8 @@ export function Answer({
       a.question,
     ) || !!a.chart || byMonth;
   const guides = Array.isArray(a.guides) ? a.guides : a.guide ? [a.guide] : [];
+  const checked = !!a.blocks?.length; // a verified answer: the sections below become its sources
+  const trail = !!a.steps?.length && <Trail steps={a.steps} />;
   return (
     <View style={[box, { padding: 19, gap: 15 }]}>
       <View style={{ ...row, gap: 9 }}>
@@ -377,10 +310,12 @@ export function Answer({
           {day(a.createdAt, true)}
         </T>
       </View>
-      <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>
+      <T size={checked ? 14 : 20} weight={checked ? "400" : "600"} color={checked ? C.muted : undefined} style={{ letterSpacing: -0.4 }}>
         {a.question}
       </T>
-      {a.scope && <Tag label={chatScopeLabel(a.selectedIds)} />}
+      {a.selectedIds?.length > 0 && <Tag label={chatScopeLabel(a.selectedIds)} />}
+      {checked && <AnswerBlocks blocks={a.blocks} followUps={a.followUps} onAsk={onRefresh} onFile={onFile} busy={busy} />}
+      {a.generalGuidance && <><Tag label="General guidance" /><T>{a.summary}</T></>}
       {a.updated && <Tag label="Updated with new evidence" />}
       {a.needsReview && <Tag label="Review with new evidence" />}
       {a.needsReview && <Button kind="quiet" small label="Check again" disabled={busy} onPress={() => onRefresh(a.question)} />}
@@ -395,9 +330,9 @@ export function Answer({
           onPress={() => onRow(index.get(a.changeIds[0]))}
         />
       )}
-      {!!a.steps?.length && <Trail steps={a.steps} />}
+      {!checked && trail}
       {!sections.length && a.summary && <Typed text={a.summary} live={live} />}
-      {sections.map((s, i) => {
+      {answerSources(a).map((s, i) => {
         const items = (s.transactionIds || [])
           .map((id) => index.get(id))
           .filter(Boolean);
@@ -411,10 +346,14 @@ export function Answer({
               paddingTop: 13,
             }}
           >
-            <T size={16} weight="600">
+            <T size={checked ? 13 : 16} weight="600" color={checked ? C.muted : undefined}>
               {s.title}
             </T>
-            <Typed text={s.text} live={live} />
+            {!checked && <Typed text={s.text} live={live} />}
+            {a.generalGuidance && s.id && <Button small kind="quiet" disabled={busy}
+              label={state.completedFirstSteps?.includes(s.id) ? 'Mark as open' : 'Mark complete'}
+              selected={state.completedFirstSteps?.includes(s.id)}
+              onPress={() => act('firstStep', { id: s.id, completed: !state.completedFirstSteps?.includes(s.id) })} />}
             {(s.citations || []).map((source, index) => (
               <Button key={index} kind="quiet" small style={{ alignSelf: "flex-start" }} label={["Open " + source.label, source.locator].filter(Boolean).join(" · ")}
                 onPress={() => onFile(source.documentId, source.locator)} />
@@ -434,9 +373,7 @@ export function Answer({
                 <Hit
                   label={
                     (expanded[i] ? "Hide" : "Show") +
-                    " " +
-                    s.title +
-                    " transactions"
+                    (checked ? " the payments behind this answer" : " " + s.title + " transactions")
                   }
                   onPress={() => setExpanded((p) => ({ ...p, [i]: !p[i] }))}
                   style={{
@@ -448,8 +385,8 @@ export function Answer({
                 >
                   <Icon name="rows" size={15} />
                   <T color={C.accent} size={12} weight="600">
-                    {expanded[i] ? "Hide" : "View"} {items.length} matching{" "}
-                    {items.length === 1 ? "transaction" : "transactions"}
+                    {expanded[i] ? "Hide" : "View"} {items.length} {checked ? "" : "matching "}
+                    {checked ? (items.length === 1 ? "payment" : "payments") : items.length === 1 ? "transaction" : "transactions"}
                   </T>
                   <Icon name={expanded[i] ? "down" : "right"} size={12} />
                 </Hit>
@@ -471,7 +408,8 @@ export function Answer({
           </View>
         );
       })}
-      {splitRequested && parts.length > 0 && (
+      {checked && trail}
+      {!checked && splitRequested && parts.length > 0 && (
         <View
           style={{
             borderTopWidth: 1,
@@ -551,6 +489,7 @@ export function Answer({
               onPress={() => act("rate", { answerId: a.id, rating: a.rating === v ? 0 : v })} />
           ))}
           <Button icon="copy" label="Copy" small onPress={() => notify(answerText(a, state))} />
+          <Button icon="volume" label="Listen slower" small onPress={() => onRead(a, 0.78)} />
           <Button icon="note" label="Make visit note" small onPress={() => onNote(a)} />
           <Button icon="trash" label="Delete" kind="quiet" small onPress={() => onDelete(a)} />
         </View>
@@ -653,7 +592,7 @@ export function Notes({ state, edit, remove, preview }) {
             <T size={17} weight="600">
               {n.title}
             </T>
-            <Tag label={n.status || "Open"} tone="neutral" />
+            <Tag label={(n.status || "open").replace(/^./, letter => letter.toUpperCase())} tone="neutral" />
             <T color={C.muted} numberOfLines={3}>
               {n.text}
             </T>
@@ -748,9 +687,14 @@ export function ExportPreview({ note, state, exportText, onDone }) {
     [selected, setSelected] = useState([]),
     [include, setInclude] = useState(true);
   const docs = (state.documents || []).filter((d) => selected.includes(d.id));
+  const [letter, setLetter] = useState(null);
+  const greetings = { en: "Dear team,\nPlease help us check these family records and confirm the next steps.",
+    ta: "வணக்கம்,\nஇந்தக் குடும்ப ஆவணங்களைச் சரிபார்த்து, அடுத்த படிகளைத் தெரிவிக்கவும்.",
+    hi: "नमस्कार,\nकृपया इन पारिवारिक दस्तावेज़ों की जाँच करके अगले कदम बताएं।" };
   const text = masked(
     [
       note.title,
+      letter && greetings[letter],
       recipient.trim() ? "Prepared for " + recipient.trim() : "",
       include ? note.text : "",
       docs.length
@@ -766,9 +710,10 @@ export function ExportPreview({ note, state, exportText, onDone }) {
   return (
     <View style={{ gap: 12 }}>
       <T color={C.muted}>
-        Choose the content for your text file. You can send the download to the
-        recipient yourself.
+        Review the masked visit pack before printing or sharing it.
       </T>
+      <View style={wrap}>{[["en", "English letter"], ["ta", "Tamil letter"], ["hi", "Hindi letter"]].map(([code,label]) =>
+        <Button small key={code} label={label} selected={letter === code} onPress={() => setLetter(letter === code ? null : code)} />)}</View>
       <TextInput
         accessibilityLabel="Intended recipient"
         placeholder="Recipient or institution (optional)"
@@ -777,6 +722,19 @@ export function ExportPreview({ note, state, exportText, onDone }) {
         onChangeText={setRecipient}
         style={field}
       />
+      <View style={wrap}>
+      {Platform.OS === "web" && <Button small label="Print or save as PDF" onPress={() => {
+        const page = window.open("", "_blank");
+        if (!page) return;
+        page.opener = null;
+        page.document.title = "Tavomi visit pack";
+        const content = page.document.createElement("pre");
+        content.style.cssText = "white-space:pre-wrap;font:15px system-ui;padding:20px";
+        content.textContent = text;
+        page.document.body.appendChild(content);
+        page.print();
+      }} />}
+      {Platform.OS !== "web" && <Button small label="Share visit pack" onPress={() => { void Share.share({ title:"Tavomi visit pack", message:text }).catch(() => {}); }} />}
       <Button
         label="Include note text"
         small
@@ -784,6 +742,7 @@ export function ExportPreview({ note, state, exportText, onDone }) {
         selected={include}
         onPress={() => setInclude(!include)}
       />
+      </View>
       <T size={13} weight="600">
         Include document references
       </T>

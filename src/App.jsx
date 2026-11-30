@@ -17,6 +17,7 @@ import {
   Platform,
   ScrollView,
   StatusBar,
+  TextInput,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -78,6 +79,7 @@ import { CaseTour, TourScreen, focusTourHeading, tourSteps } from "./ui/CaseTour
 import { Welcome, WorkspacePicker } from "./ui/Welcome";
 import { PageMotion, OpeningApp } from "./ui/Motion";
 import { DocumentPreview } from "./ui/DocumentPreview";
+import { CaseGuide, UnlockForm } from "./ui/CaseGuide";
 
 const primary = [
   ["Overview", "grid"],
@@ -85,6 +87,7 @@ const primary = [
   ["Transactions", "arrows"],
   ["Chats", "chat"],
   ["Visit notes", "note"],
+  ["Case guide", "help"],
 ];
 const secondary = [
   ["Take a Moment", "leaf"],
@@ -105,6 +108,7 @@ const meta = {
     "Explore payments, select entries and trace the amounts back to a source.",
   ],
   Chats: ["Chats", "Open a chat to keep asking, or start a new one."],
+  "Case guide": ["Case guide", "First steps, financial leads and family access."],
   "Visit notes": [
     "Visit notes",
     "Prepare for a conversation with a bank, insurer or jeweller.",
@@ -231,7 +235,8 @@ function WorkspaceExit({ isDemo, onPress, disabled }) {
     </Hit>
   );
 }
-function Sidebar({ screen, go, tour, isDemo, more }) {
+function Sidebar({ screen, go, tour, isDemo, more, onSkip }) {
+  const [skipFocused, setSkipFocused] = useState(false); // the link appears only when a keyboard reaches it
   return (
     <View
       style={{
@@ -243,14 +248,18 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
         paddingTop: 23,
       }}
     >
-      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+      <ScrollView style={{ flex: 1, marginHorizontal: -5 }} contentContainerStyle={{ paddingHorizontal: 5, paddingBottom: 5 }} keyboardShouldPersistTaps="handled">
+        {Platform.OS === "web" && <Hit label="Skip to content" onPress={onSkip} onFocus={() => setSkipFocused(true)} onBlur={() => setSkipFocused(false)}
+          style={skipFocused ? { minHeight: 44, justifyContent: "center", paddingLeft: 11 } : { position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }}>
+          <T color={C.accent}>Skip to content</T>
+        </Hit>}
         <View style={{ paddingLeft: 11, marginBottom: 30 }}>
           <Brand />
         </View>
         <View style={{ paddingHorizontal: 11, marginBottom: 11 }}>
           <Kicker>WORKSPACE</Kicker>
         </View>
-        <View style={{ gap: 3 }}>
+        <View style={{ gap: 6 }}>
           {primary.map(([n, i]) => (
             <NavItem
               key={n}
@@ -288,6 +297,7 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
           borderTopColor: C.line,
           paddingTop: 12,
           marginTop: 16,
+          gap: 6,
         }}
       >
         <NavItem
@@ -308,6 +318,8 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
   );
 }
 function PhoneNavigation({ screen, go, more, bottom, onLayout }) {
+  const items = [...primary.slice(0, 4), ["More", "menu"]];
+  const current = screen === "Ask Tavomi" ? "Chats" : screen;
   return (
     <View onLayout={onLayout}
       style={{
@@ -320,30 +332,33 @@ function PhoneNavigation({ screen, go, more, bottom, onLayout }) {
         justifyContent: "space-around",
       }}
     >
-      {[...primary.slice(0, 3), ["More", "menu"]].map(([n, i]) => (
+      {items.map(([n, i]) => {
+        const selected = current === n || n === "More" && !items.some(([name]) => name === current);
+        return (
         <Hit
           key={n}
           label={n}
-          selected={screen === n}
+          selected={selected}
           onPress={n === "More" ? more : () => go(n)}
           style={{
-            paddingHorizontal: 6,
+            paddingHorizontal: 2,
             paddingVertical: 6,
             alignItems: "center",
             gap: 3,
             flex: 1,
           }}
         >
-          <Icon name={i} size={18} color={screen === n ? C.accent : C.muted} />
+          <Icon name={i} size={18} color={selected ? C.accent : C.muted} />
           <T
             size={10}
-            color={screen === n ? C.accent : C.muted}
-            weight={screen === n ? "700" : "500"}
+            color={selected ? C.accent : C.muted}
+            weight={selected ? "700" : "500"}
           >
             {n}
           </T>
         </Hit>
-      ))}
+        );
+      })}
     </View>
   );
 }
@@ -438,13 +453,21 @@ function Overlay({ title, onClose, children, wide, reader = false, recordingDock
   );
 }
 
-function PickerWithMenu({ isDemo, busy, onSignOut, ...pickerProps }) {
+function PickerWithMenu({ isDemo, busy, onSignOut, onJoin, ...pickerProps }) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [joining, setJoining] = useState(false), [invite, setInvite] = useState("");
   return (
     <>
       <WorkspacePicker {...pickerProps} isDemo={isDemo} busy={busy} onMore={() => setMoreOpen(true)} />
       {moreOpen && (
         <Overlay title="More" onClose={() => setMoreOpen(false)}>
+          {!isDemo && <View style={{ gap: 8 }}>
+            {!joining ? <Button small label="Join a family workspace" onPress={() => setJoining(true)} /> : <>
+              <TextInput accessibilityLabel="Invitation code" secureTextEntry value={invite} onChangeText={setInvite}
+                style={{ ...box, padding: 10, color: C.ink }} />
+              <Button small label="Join workspace" disabled={busy || !invite.trim()} onPress={() => onJoin(invite.trim())} />
+            </>}
+          </View>}
           <WorkspaceExit isDemo={isDemo} disabled={busy} onPress={onSignOut} />
         </Overlay>
       )}
@@ -532,7 +555,7 @@ function WorkspaceGate({ screen, navigation, children }) {
           sampleCaseId={api.cases.find(c => c.isSampleCase)?.id}
           busy={api.busy} loading={api.busy && !api.cases.length}
           error={api.error} onSelect={handle(enter(openCase))} onCreate={handle(enter(api.createCase))}
-          onRetry={handle(showPicker)} onSignOut={handle(signOut)} />
+          onRetry={handle(showPicker)} onSignOut={handle(signOut)} onJoin={handle(enter(api.joinFamily))} />
       ) : (
         <Welcome googleEnabled={api.features.google} googleClientId={api.features.googleClientId}
           busy={api.busy} error={api.error}
@@ -702,6 +725,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   }, [state.caseId, location?.screen, location?.chatId]);
   function move(n, tourNavigation = false, thread = chatId, replace = false) {
     setModal(null);
+    if (n !== screen) setNotice("");
     const returningToOrigin = !tourNavigation && tourOrigin.current?.screen === n;
     if (!tourNavigation && tourOrigin.current) {
       if (!location) navigation.reset(tourOrigin.current.state);
@@ -804,9 +828,13 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     const doc = state.documents?.find((d) => d.id === id);
     fileDetail(doc, locator);
   }
-  function addDocument(folderId = null) {
-    if (state.isDemo) setModal({ type: "demoUpload", folderId });
-    else return run(() => upload(false, folderId));
+  function addDocument(folderId = null, replaces = null) {
+    if (state.isDemo) setModal({ type: "demoUpload", folderId, replaces });
+    else {
+      if (state.hostedVision && state.aiReading !== false)
+        setNotice("An AI service may read photos and scans you add, never identity documents. The owner can turn this off in Case guide.");
+      return run(() => upload(false, folderId, replaces));
+    }
   }
   async function addSampleReceipt(which) {
     if (await doAct("demoReceipt", { which }))
@@ -983,20 +1011,21 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       }),
     );
   }
-  const playClip = (audio) =>
+  const playClip = (audio, rate) =>
     new Promise((resolve, reject) => {
       playRecording(`data:audio/mpeg;base64,${audio}`, (error) =>
-        error ? reject(error) : resolve(),
+        error ? reject(error) : resolve(), rate,
       ).catch(reject);
     });
-  async function onRead(a) {
+  async function onRead(a, rate = 1) {
     if (!a) return;
     silence();
     setReading(a.id);
     const run = readRun.current;
     const current = () => run === readRun.current;
     // An updated answer leads with what the new evidence changed.
-    const words = masked([a.changeNote, a.summary || answerText(a), a.summary && a.coverage?.notice].filter(Boolean).join(" "));
+    const summary = a.generalGuidance ? [a.summary, ...a.sections.map(section => section.text)].join(" ") : a.summary;
+    const words = masked([a.changeNote, summary || answerText(a), summary && a.coverage?.notice].filter(Boolean).join(" "));
     const finished = (error) => {
       if (!current()) return;
       setReading(null);
@@ -1015,7 +1044,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       }
       if (!current()) return;
       try {
-        await speak(masked(text || words), a.language || language, finished);
+        await speak(masked(text || words), a.language || language, finished, rate);
       } catch (error) {
         finished(error);
       }
@@ -1024,7 +1053,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     setPreparingVoice(true);
     await readAloud({
       fetchPart: (part) => fetchSpeech(a.id, part),
-      play: playClip,
+      play: audio => playClip(audio, rate),
       isCurrent: current,
       started: () => setPreparingVoice(false),
       fallback: (rest) => {
@@ -1040,6 +1069,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       <Composer
           key={draftId}
           hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
+          recordCategories={(state.transactions || []).map(transaction => transaction.category)}
           isSample={state.isSampleCase}
           voiceProvider={api.voiceProvider}
           question={draft.text || ""}
@@ -1052,6 +1082,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           waitingForAnswer={runBlocksComposer}
           language={language}
           chooseLanguage={() => setModal({ type: "language" })}
+          setLanguage={setLanguage}
           wide={wide}
           medium={medium}
           compact={compact}
@@ -1063,10 +1094,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     recordFocus.current = null;
     move("Ask Tavomi", false, id);
   }
-  function askSelected() {
-    if (!selected.length || busyRef.current) return;
+  function askSelected(ids = selected) {
+    if (!ids.length || busyRef.current) return;
     const id = "chat-" + turnId();
-    saveDraft(chatDraftKey(id), { selectedIds: selected });
+    saveDraft(chatDraftKey(id), { selectedIds: ids });
     openChat(id);
   }
   function answerPage() {
@@ -1153,6 +1184,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     );
   }
   function screenBody(n) {
+    if (n === "Case guide") return <CaseGuide state={state} language={language} busy={busy} act={doAct}
+      onOpen={findFile} onAsk={onAsk} onUpload={addDocument} onUnlock={doc => setModal({ type: "unlock", doc })}
+      family={{ members: api.familyMembers, invite: () => run(api.inviteFamily), remove: id => run(() => api.removeFamily(id)) }}
+      copyText={value => run(() => copyText(value))} onError={setNotice} />;
     if (n === "Documents") {
       const archive = api.cases.find(item => item.isFamilyArchive);
       return (
@@ -1182,7 +1217,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           selected={selected}
           setSelected={setSelected}
           busy={busy}
-          askSelected={askSelected}
+          askSelected={() => askSelected()}
           recategorize={() => setModal({ type: "category" })}
         />
       );
@@ -1240,6 +1275,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       <Overview
         state={state}
         onUpload={() => addDocument()}
+        onFirstSteps={() => go("Case guide")}
         go={go}
         onFile={fileDetail}
         onRow={rowDetail}
@@ -1263,9 +1299,20 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           setNotice(picture ? "Google profile photo updated." : "Google didn’t provide a profile photo for this account.");
         }} />;
     }
+    if (modal.type === "unlock") {
+      title = "Unlock PDF";
+      body = <UnlockForm busy={busy} onUnlock={async password => {
+        const data = await run(() => api.unlockPdf(modal.doc.id, password, modal.doc.folderId));
+        if (data) { close(); setNotice("Unlocked copy queued for local processing."); }
+        return data;
+      }} />;
+    }
     if (modal.type === "row" && t) {
       title = t.name;
-      body = <TransactionDetail t={t} state={state} onFile={findFile} />;
+      body = <View style={{ gap: 12 }}>
+        <TransactionDetail t={t} state={state} onFile={findFile} />
+        <Button label="Ask about this payment" small icon="chat" onPress={() => askSelected([t.id])} />
+      </View>;
     }
     if (modal.type === "file" && d) {
       const matchesSource = source => source.documentId === d.id &&
@@ -1276,6 +1323,11 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       title = d.name;
       body = (
         <View style={{ gap: 13 }}>
+          {d.locked && <UnlockForm busy={busy} onUnlock={async password => {
+            const data = await run(() => api.unlockPdf(d.id, password, d.folderId));
+            if (data) { close(); setNotice("Unlocked copy queued for local processing."); }
+            return data;
+          }} />}
           <DocumentPreview key={state.caseId + ":" + d.id} document={d} locator={modal.locator}
             loadPreview={api.loadPreview} />
           <View style={wrap}>
@@ -1347,7 +1399,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
         <T>This demo workspace is for sample documents. Use your signed-in family case for personal statements and receipts.</T>
         <View style={wrap}>
           <Button label="Cancel" onPress={close} />
-          <Button kind="primary" icon="upload" label="Choose a fictional file" onPress={() => {const folderId=modal.folderId; close(); run(() => upload(true, folderId));}} />
+          <Button kind="primary" icon="upload" label="Choose a fictional file" onPress={() => {const {folderId,replaces}=modal; close(); run(() => upload(true, folderId, replaces));}} />
         </View>
       </View>;
     }
@@ -1520,6 +1572,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             screen={screen}
             go={go}
             tour={startTour}
+            onSkip={() => focusTourHeading(pageHeading.current)}
             isDemo={state.isDemo}
             more={() => setModal({ type: "more" })}
           />

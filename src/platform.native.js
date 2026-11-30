@@ -103,11 +103,11 @@ function completion(type, requestId, onEnd) {
     onEnd?.(kind.endsWith('Error') ? new Error('Audio playback could not finish.') : undefined);
   });
 }
-export async function speak(text, language, onEnd) {
+export async function speak(text, language, onEnd, rate = 1) {
   stopSpeech(); stopRecordingPlayback();
   const id = String(Date.now()) + Math.random();
   speechEnd = completion('speech', id, onEnd);
-  try { await media.speak(String(text), voiceLocale(language), id); } catch (error) { speechEnd?.remove(); throw error; }
+  try { await media.speak(String(text), voiceLocale(language), id, rate); } catch (error) { speechEnd?.remove(); throw error; }
 }
 export function stopSpeech() { speechEnd?.remove(); speechEnd = null; media.stopSpeech(); }
 export async function playRecording(url, onEnd) {

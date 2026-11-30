@@ -26,7 +26,14 @@ from starlette.datastructures import UploadFile
 
 from . import db, speech, worker
 from .catalog import LABELS
-from .evidence import PAGE_SIZE, find_units, matching_units, packaged_units
+from .evidence import (
+    PAGE_SIZE,
+    answer_coverage,
+    find_units,
+    matching_units,
+    packaged_units,
+    terms,
+)
 from .evidence_agent import investigate
 from .finance import (
     CATEGORY_COMMAND,
@@ -656,6 +663,7 @@ def ask(request, body):
     revision = case.get("_evidenceRevision", 0)
     records = {**case, "answers": chat_history(answers, chat)}
     answer = None
+    searched_documents = set()
 
     def check_access():
         with db.transaction() as connection:
@@ -677,8 +685,15 @@ def ask(request, body):
             stored, more = find_units(
                 connection, cid, query, document_id, max(0, offset - len(units))
             )
+        matches = page + stored[: PAGE_SIZE - len(page)]
+        searched_documents.update(item["document_id"] for item in matches)
+        if not document_id and terms(query):
+            searched_documents.update(builtin)
+            searched_documents.update(
+                d["id"] for d in case["documents"] if d.get("searchCoverage") == "ready"
+            )
         return (
-            page + stored[: PAGE_SIZE - len(page)],
+            matches,
             more or len(units) > offset + PAGE_SIZE,
         )
 
@@ -694,16 +709,19 @@ def ask(request, body):
                 (json.dumps(steps), *params, claim),
             )
 
+    def release_claim(connection):
+        connection.execute(
+            "UPDATE requests SET expires=0,activity='' WHERE case_id=? AND user_id=? AND key=? AND claim=?",
+            (*params, claim),
+        )
+
     def give_up(detail, status):
-        # Free the reservation so the same request can be tried again at once.
         with db.transaction(True) as connection:
             session(request, connection)
-            connection.execute(
-                "UPDATE requests SET expires=0,activity='' WHERE case_id=? AND user_id=? AND key=? AND claim=?",
-                (*params, claim),
-            )
+            release_claim(connection)
         raise HTTPException(status, detail)
 
+    changed = "Your records changed while this was being checked. Send it again."
     if use_model:
         if not take_agent_turn(person):
             give_up("This demo has reached its question limit for today.", 429)
@@ -719,6 +737,8 @@ def ask(request, body):
             publish_activity=publish_activity,
         )
         if answer is None:
+            if not check_access():
+                give_up(changed, 409)
             give_up("Tavomi couldn’t finish this answer. Send it again.", 503)
 
     with db.transaction(True) as connection:
@@ -732,14 +752,13 @@ def ask(request, body):
         )
         current_revision = case.get("_evidenceRevision", 0)
         answers = worker.current_answers(connection, uid, cid, case)
-        require(
-            not answer or current_revision == revision,
-            "Your records changed while this was being checked. Send it again.",
-            409,
-        )
+        if answer and current_revision != revision:
+            release_claim(connection)
+            return JSONResponse({"detail": changed}, status_code=409)
         if answer:
             answer["answerMode"] = "agent"
             answer["steps"] = steps[-12:]
+            answer["_searchedDocuments"] = sorted(searched_documents)
         else:
             answer = build_answer(
                 {**case, "answers": chat_history(answers, chat)},
@@ -753,6 +772,9 @@ def ask(request, body):
         answer["focusedDocument"] = focus["document"]
         answer.update(selectedIds=selected, _revision=current_revision)
         answer["chatId"] = chat or answer["id"]
+        coverage = answer_coverage(case, answer)
+        if coverage:
+            answer["coverage"] = coverage
         done = connection.execute(
             """UPDATE requests SET claim='',expires=0,activity='',answer_id=?
                WHERE case_id=? AND user_id=? AND key=? AND claim=?""",

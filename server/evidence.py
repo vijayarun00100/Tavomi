@@ -10,6 +10,54 @@ from .services import mask
 
 MAX_INDEX_CHARS = 2_000_000
 PAGE_SIZE = 12
+COVERAGE_NOTICE = {
+    "en": "Some records were unavailable or only partly readable. This answer covers the evidence Tavomi could check.",
+    "ta": "சில பதிவுகள் கிடைக்கவில்லை அல்லது ஓரளவு மட்டுமே படிக்க முடிந்தது. சரிபார்க்க முடிந்த ஆதாரங்களின் அடிப்படையில் இந்தப் பதில் தரப்பட்டுள்ளது.",
+    "hi": "कुछ रिकॉर्ड उपलब्ध नहीं थे या केवल कुछ हिस्से पढ़े जा सके। यह जवाब उन रिकॉर्ड पर आधारित है जिन्हें जाँचा जा सका।",
+}
+
+
+def answer_coverage(case, answer):
+    """Report gaps separately from the sources the answer could use."""
+    documents = case.get("documents", [])
+    incomplete = []
+    for doc in documents:
+        status = doc.get("searchCoverage")
+        if doc.get("status") in {"queued", "processing", "pending"}:
+            status = "pending"
+        elif status is None and doc.get("status") == "review":
+            status = "review"
+        if status in {"partial", "review", "pending"}:
+            incomplete.append(
+                {
+                    "documentId": doc["id"],
+                    "status": status,
+                    "locations": doc.get("unreadableLocations", []),
+                }
+            )
+    sections = answer.get("sections", [])
+    if not incomplete or not sections:
+        return None
+
+    checked = set(answer.get("_searchedDocuments", ()))
+    payment_ids = {key for section in sections for key in section.get("transactionIds", ())}
+    checked.update(
+        citation["documentId"] for section in sections for citation in section.get("citations", ())
+    )
+    rows = case.get("transactions", [])
+    checked.update(
+        row["documentId"] for row in rows if row["id"] in payment_ids and row.get("documentId")
+    )
+    totals = [section["_total"][1] for section in sections if "_total" in section]
+    checked.update(doc_id for doc_id in totals if doc_id)
+    local_search = answer.get("answerMode") == "local" and not all(section.get("sourceUrl") for section in sections)
+    if None in totals or (local_search and not checked):
+        checked.update(row["documentId"] for row in rows if row.get("documentId"))
+    return {
+        "checkedDocumentIds": [doc["id"] for doc in documents if doc["id"] in checked],
+        "incomplete": incomplete,
+        "notice": COVERAGE_NOTICE.get(answer.get("language"), COVERAGE_NOTICE["en"]),
+    }
 
 
 def normalise(text):

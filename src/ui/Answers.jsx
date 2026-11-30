@@ -74,7 +74,7 @@ export function answerText(a, state = {}) {
     return [s.title, s.text, ...citations, ...documents].filter(Boolean).join("\n");
   });
   return masked(
-    [a.question, sections.length ? "" : a.summary, ...sections]
+    [a.question, sections.length ? "" : a.summary, ...sections, a.coverage?.notice]
       .filter(Boolean)
       .join("\n\n"),
   );
@@ -114,18 +114,50 @@ function Step({ text, running }) {
   );
 }
 // The question being answered, with what Tavomi is looking at as it goes.
-export function PendingTurn({ progress }) {
-  const steps = progress.steps?.length ? progress.steps : [progress.message];
+export function PendingTurn({ progress, failure, onRetry, busy }) {
+  const steps = progress?.steps?.length ? progress.steps : [progress?.message];
   return (
-    <View testID="question-progress" accessibilityLiveRegion="polite" style={[box, { padding: 19, gap: 11 }]}>
+    <View testID={progress ? "question-progress" : "question-failure"} accessibilityLiveRegion="polite" style={[box, { padding: 19, gap: 11 }]}>
       <View style={{ ...row, gap: 9 }}>
         <Tile icon="chat" size={32} />
-        <Kicker>WORKING</Kicker>
+        <Kicker>{progress ? "WORKING" : "ANSWER UNAVAILABLE"}</Kicker>
       </View>
-      <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>{progress.question}</T>
-      {steps.map((step, i) => (
+      <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>{progress?.question ?? failure.payload.question}</T>
+      {progress ? steps.map((step, i) => (
         <Step key={i} text={step} running={i === steps.length - 1} />
-      ))}
+      )) : (
+        <>
+          <T color={C.muted}>{failure.message}</T>
+          <View style={wrap}><Button small label="Retry" disabled={busy} onPress={onRetry} /></View>
+        </>
+      )}
+    </View>
+  );
+}
+function AnswerCoverage({ coverage, documents, onFile }) {
+  const files = new Map(documents.map(doc => [doc.id, doc]));
+  const checked = coverage.checkedDocumentIds.map(id => files.get(id)?.name).filter(Boolean);
+  return (
+    <View testID="answer-coverage" style={[box, { padding: 12, gap: 7, backgroundColor: C.pale }]}>
+      <T weight="600">Record coverage</T>
+      <T size={13} color={C.muted}>{coverage.notice}</T>
+      <T size={13}>{checked.length ? "Records checked · " + checked.join(", ") : "No readable source files to list for this answer."}</T>
+      {coverage.incomplete.map(({ documentId, status, locations }) => {
+        const file = files.get(documentId);
+        const name = file?.name || "Source record";
+        const detail = locations.length ? "Needs a clearer copy · " + locations.join(", ")
+          : status === "pending" ? "Still processing"
+          : status === "partial" ? "Only partly indexed" : "Needs review";
+        return (
+          <View key={documentId} style={{ gap: 2 }}>
+            <T size={13}>{name} · {detail}</T>
+            {file && status !== "pending" && (
+              <Button small kind="quiet" label={"Open " + name} style={{ alignSelf: "flex-start" }}
+                onPress={() => onFile(documentId, locations[0])} />
+            )}
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -308,6 +340,7 @@ export function Answer({
       {a.updated && <Tag label="Updated with new evidence" />}
       {a.needsReview && <Tag label="Review with new evidence" />}
       {a.needsReview && <Button kind="quiet" small label="Check again" disabled={busy} onPress={() => onRefresh(a.question)} />}
+      {a.coverage && <AnswerCoverage coverage={a.coverage} documents={state.documents || []} onFile={onFile} />}
       {!!a.changeNote && <T color={C.text}>{a.changeNote}</T>}
       {index.has(a.changeIds?.[0]) && (
         <Button

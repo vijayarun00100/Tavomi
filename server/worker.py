@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from threading import Event, Thread
 
 from . import db
-from .evidence import replace_units
+from .evidence import answer_coverage, replace_units
 from .evidence_agent import refresh_agent_answer
 from .finance import NOTED_ROWS, build_answer, change_note, mask, read_upload, reconcile
 from .ingest import recognize
@@ -101,6 +101,12 @@ def current_answers(connection, user_id, case_id, case):
                 old["updated"] = True
             old["sections"] = new["sections"]
             old["_revision"] = revision
+            old.pop("_searchedDocuments", None)
+            coverage = answer_coverage(case, old)
+            if coverage:
+                old["coverage"] = coverage
+            else:
+                old.pop("coverage", None)
         prior.append(old)
     return prior
 

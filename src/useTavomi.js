@@ -7,7 +7,6 @@ import {effectiveVoiceProvider} from './voice';
 const origin = device.apiOrigin ?? (Platform.OS === 'web' ? '' : Platform.OS === 'android' ? 'http://10.0.2.2:8765' : 'http://127.0.0.1:8765');
 const baseFeatures = {wispr:false, groq:false, google:null, support:{recordings:[],contacts:supportContacts}};
 const idleVoice = {phase:'idle', status:'', needsKeyboard:false};
-const makeId = () => globalThis.crypto?.randomUUID?.() || `q-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 function workspaceRequestId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   // Older native runtimes need a local retry identifier. Ownership is assigned by the server.
@@ -59,7 +58,7 @@ export function useTavomi() {
   const token = useRef(''), alive = useRef(true), draftKey=useRef(''), generation=useRef(0), updates=useRef(0);
   const activeCase = useRef(null), legacyDemo = useRef(null), pendingCreation = useRef(null);
   const caseListVersion = useRef(0);
-  const chain=useRef(Promise.resolve()), pendingAsk=useRef(null), draftTimer=useRef(null);
+  const chain=useRef(Promise.resolve()), draftTimer=useRef(null);
   const report = useCallback(cause => {if (alive.current) setError(cause?.message || 'Could not reach Tavomi.');}, []);
   const discardVoice = useCallback(() => {
     voiceSession.current = null;
@@ -70,7 +69,7 @@ export function useTavomi() {
   const clearSession = useCallback(() => {
     ++generation.current; ++updates.current; clearTimeout(draftTimer.current);
     token.current=''; activeCase.current=null; draftKey.current=''; legacyDemo.current=null;
-    pendingAsk.current=null; pendingCreation.current=null;
+    pendingCreation.current=null;
     void discardVoice();
     device.stopSpeech();device.stopRecordingPlayback();
     setDraft('');setCases([]);setState(null);setStage('welcome');setError('');
@@ -118,7 +117,6 @@ export function useTavomi() {
     draftKey.current=session.state.caseId ? 'draft:'+session.state.userId+':'+session.state.caseId : '';
     const saved=draftKey.current ? await device.getValue(draftKey.current) : '';
     if (!alive.current || generation.current!==nonce) return;
-    pendingAsk.current=null;
     setQuestionProgress(null);
     setDraft(saved||'');setState(session.state);setError('');
     return true;
@@ -160,7 +158,7 @@ export function useTavomi() {
   },[boot,handleError]);
   const processing=state?.documents?.some(d=>['queued','processing','pending'].includes(d.status));
   useEffect(()=>{if(!processing)return;const timer=setInterval(refresh,1400);return()=>clearInterval(timer);},[processing,refresh]);
-  const run=useCallback((work)=>{
+  const run=useCallback((work, reportFailure=true)=>{
     setPending(v=>v+1);setError('');
     const key=token.current;
     const epoch=generation.current;
@@ -169,7 +167,10 @@ export function useTavomi() {
       return work(key);
     });
     chain.current=task;
-    return task.catch(e=>{handleError(e,key);throw e;}).finally(()=>{if(alive.current)setPending(v=>v-1);});
+    return task.catch(e=>{
+      if (reportFailure || e.expiredSession) handleError(e,key);
+      throw e;
+    }).finally(()=>{if(alive.current)setPending(v=>v-1);});
   },[handleError]);
   const apply=useCallback(data=>{
     if(alive.current && token.current && data.caseId===activeCase.current){++updates.current;setState(data);return data;}
@@ -198,23 +199,19 @@ export function useTavomi() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [progressId, progressCase]);
   const act=useCallback((type,payload={})=>run(async key=>{
-    let body={...payload,type};
+    const body={...payload,type};
     if(type==='ask'){
       if(isUrgent(body.question))throw new Error('Open Take a Moment for immediate support.');
-      const fingerprint=JSON.stringify([body.question,body.language||language,body.selectedIds||[],body.focus||{},body.chatId||null]);
-      if(!pendingAsk.current || pendingAsk.current.fingerprint!==fingerprint)pendingAsk.current={fingerprint,id:body.requestId||makeId()};
-      body={...body,language:body.language||language,requestId:pendingAsk.current.id};
       setQuestionProgress({requestId: body.requestId, caseId: activeCase.current, chatId: body.chatId, question: body.question, message: 'Checking your records'});
     }
     try {
       const data=await request('action',key,body,false,activeCase.current);
       if (key !== token.current) throw new Error('The active account changed.');
-      if(type==='ask')pendingAsk.current=null;
       return apply(data);
     } finally {
       if (alive.current && type === 'ask') setQuestionProgress(null);
     }
-  }),[apply,language,run]);
+  }, type!=='ask'),[apply,run]);
   const upload=useCallback((fictional=false, folderId=null)=>run(async key=>{
     const file=await device.pickDocument();
     if(!file)return null;

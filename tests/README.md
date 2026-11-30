@@ -53,6 +53,10 @@ Set `TAVOMI_WORKSPACE_SCREENSHOTS` to an output directory to capture Welcome, th
 
 Run `node tests/navigation-browser.cjs http://127.0.0.1:8765` against Docker Compose to check browser Back and Forward, saved chat and evidence URLs, direct links and reloads, and case access after sign-out or a change of account.
 
+## Question scope and retry
+
+Run `node tests/question-reliability-browser.cjs http://127.0.0.1:8765` to check that a new chat starts with fresh scope, an explicit transaction selection stays attached to its question, Retry reuses the same request, and the answer shows which pages need a clearer copy. The test uses a fictional workspace and simulates the answer responses at desktop and phone widths.
+
 ## Account avatar in Chromium
 
 Run `node tests/avatar-browser.cjs http://127.0.0.1:5173` with the local preview and API running. A simulated signed-in account keeps the same name while its photo URL changes. The test checks image replacement and initials for a missing or failed photo. It reopens the fictional family workspace and verifies that cancelling a refresh leaves it alone, a rejected Google account can retry, and a successful refresh preserves the open Settings draft and current session. It also checks that guests see initials and cannot start a Google photo refresh. Chromium simulates Google’s credential callback, the refresh API response, and profile images.

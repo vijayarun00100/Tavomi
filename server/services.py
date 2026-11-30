@@ -300,7 +300,7 @@ def request_topic_text(
             "text": {"format": {"type": "json_schema", **output_schema}},
         }
         if name != "tavomi_topics":
-            body["max_output_tokens"] = 1600
+            body["max_output_tokens"] = 4000  # some models spend part of the budget thinking
     else:
         body = {
             "model": model,

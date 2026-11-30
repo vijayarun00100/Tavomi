@@ -26,12 +26,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
-from . import db, speech, worker
+from . import db, first_steps, speech, worker
 from .catalog import LABELS
 from .evidence import (
     PAGE_SIZE,
     answer_coverage,
     find_units,
+    all_units,
     matching_units,
     packaged_units,
     terms,
@@ -670,9 +671,12 @@ def ask(request, body):
 
     config = ai_config()
     # With a key the model answers everything. Applying a family category is an app command.
-    use_model = bool(config) and not re.search(CATEGORY_COMMAND, question, re.IGNORECASE)
+    use_model = bool(config) and not first_steps.requested(question) and not re.search(CATEGORY_COMMAND, question, re.IGNORECASE)
     revision = case.get("_evidenceRevision", 0)
     records = case_for_selection({**case, "answers": chat_history(answers, chat)}, selected)
+    provider_documents = [doc for doc in records["documents"] if not doc.get("localOnly") and not identity_document(doc["name"])]
+    if use_model:
+        records = {**records, "documents": provider_documents}
     if focus["document"] and not any(d["id"] == focus["document"] for d in records["documents"]):
         focus["document"] = None
     answer = None
@@ -688,18 +692,33 @@ def ask(request, body):
             current_case = json.loads(record["data"]) if record else {}
             return current_case.get("_evidenceRevision", 0) == revision
 
-    def find_passages(query, document_id, offset):
+    def read_lines():
+        """Every row of every readable file, for sums over layouts Tavomi has no parser for. Not for selected transactions."""
+        if selected:
+            return []
+        eligible = {d["id"] for d in provider_documents}
+        builtin = [d["id"] for d in provider_documents if d["id"] in PACKAGED_DOCUMENTS]
+        with db.transaction() as connection:
+            current = session(request, connection)
+            require(current["case_id"] == cid, "Active case changed. Try again.", 409)
+            stored = all_units(connection, cid, eligible)
+        return list(packaged_units(builtin)) + stored
+
+    def find_passages(query, document_id, offset, *, locator=None):
         # A statement page can contain several payments. Use structured evidence for selected turns.
         if selected:
             return [], False
-        builtin = [d["id"] for d in case["documents"] if d["id"] in PACKAGED_DOCUMENTS]
+        eligible = {d["id"] for d in provider_documents}
+        builtin = [d["id"] for d in provider_documents if d["id"] in PACKAGED_DOCUMENTS]
         units = matching_units(packaged_units(builtin), query, document_id)
+        if locator:
+            units = [unit for unit in units if unit["locator"].casefold() == locator.casefold()]
         page = units[offset : offset + PAGE_SIZE]
         with db.transaction() as connection:
             current = session(request, connection)
             require(current["case_id"] == cid, "Active case changed. Try again.", 409)
             stored, more = find_units(
-                connection, cid, query, document_id, max(0, offset - len(units))
+                connection, cid, query, document_id, max(0, offset - len(units)), allowed=eligible, locator=locator
             )
         matches = page + stored[: PAGE_SIZE - len(page)]
         searched_documents.update(item["document_id"] for item in matches)
@@ -749,9 +768,18 @@ def ask(request, body):
             focus,
             find_passages,
             check_access,
+            read_lines=read_lines,
             selected=selected,
             publish_activity=publish_activity,
         )
+        if answer and answer.get("_support"):
+            with db.transaction(True) as connection:
+                person = session(request, connection)
+                connection.execute("UPDATE requests SET claim='',expires=0,activity='' WHERE case_id=? AND user_id=? AND key=? AND claim=?",
+                                   (*params, claim))
+                return {**view(connection, person), "support": True, "answerId": None}
+        if answer and answer.get("_failure"):
+            return give_up(answer["_failure"], 429 if "limit" in answer["_failure"] else 503)
         if answer is None:
             if not check_access():
                 give_up(changed, 409)

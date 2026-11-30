@@ -13,6 +13,13 @@ TOPICS = OrderedDict(
             ),
         ),
         (
+            "lent",
+            (
+                "Possible money lent",
+                r"borrow(?:ed)? from (?:him|her|us|appa|papa)|(?:owes?|owed) (?:him|her|us)|hand[- ]?loan|lent money|kai maathu|udhaar diya|கைமாத்து|उधार दिया",
+            ),
+        ),
+        (
             "debt",
             (
                 "Debt",
@@ -23,7 +30,7 @@ TOPICS = OrderedDict(
             "recurring",
             (
                 "Recurring payments",
-                r"recurring(?:\s+(?:payments?|transfers?|transactions?))?|monthly(?:\s+(?:payments?|transfers?|transactions?))?|every month|each month|regular payments?|repeated payments?|ஒவ்வொரு மாத|தொடர்|மாதந்தோறும்|हर महीने|बार बार|नियमित",
+                r"recurring(?:\s+(?:payments?|transfers?|transactions?))?|monthly(?:\s+(?:payments?|transfers?|transactions?))?|every month|each month|regular payments?|repeated payments?|auto[- ]?debit|automatic payments?|standing instructions?|maas(?:a|am)\s+maasam|har mahine|ஒவ்வொரு மாத|தொடர்|மாதந்தோறும்|हर महीने|बार बार|नियमित",
             ),
         ),
         (
@@ -41,6 +48,11 @@ TOPICS = OrderedDict(
             ),
         ),
         ("repair", ("Repairs", r"repairs?|பழுது|ரிப்பேர்|मरम्मत")),
+        ("deposit", ("Deposits", r"fixed deposits?|term deposits?|\bFD\b|வைப்புத்தொகை|सावधि जमा")),
+        ("retirement", ("Retirement records", r"\b(?:PPF|EPF|NPS)\b|provident fund|pension|ஓய்வூதியம்|पेंशन")),
+        ("investment", ("Investments", r"\bSIP\b|mutual funds?|மியூச்சுவல் ஃபண்ட்|म्यूचुअल फंड")),
+        ("locker", ("Locker", r"\blockers?\b|லாக்கர்|लॉकर")),
+        ("subscription", ("Subscriptions", r"\bsubscriptions?\b|சந்தா|सदस्यता")),
         (
             "internal",
             (
@@ -98,6 +110,12 @@ LABELS = {
     "internal": "Own-account transfer",
     "gold": "Gold scheme",
     "debt": "Debt",
+    "lent": "Possible money lent",
+    "deposit": "Deposit",
+    "retirement": "Retirement",
+    "investment": "Investment",
+    "locker": "Locker",
+    "subscription": "Subscription",
     "repair": "Repairs",
     "insurance": "Insurance",
     "stocks": "Stocks and dividends",

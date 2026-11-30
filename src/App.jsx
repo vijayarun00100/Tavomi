@@ -882,6 +882,11 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
         const { [thread]: finished, ...remaining } = current;
         return remaining;
       });
+      if (next.support) {
+        clearSubmittedDraft(threadDraft, question);
+        pause(true);
+        return;
+      }
       const saved = next.answers?.find(a => a.id === next.answerId);
       if (saved) {
         freshAnswer.current = saved.id;

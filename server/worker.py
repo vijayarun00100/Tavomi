@@ -86,10 +86,13 @@ def current_answers(connection, user_id, case_id, case):
                     use_model=False,
                     focused=old.get("focusedDocument"),
                 )
-            if (displayed_sections(new["sections"]), new.get("summary")) != (
-                displayed_sections(old["sections"]),
-                old.get("summary"),
-            ):
+            # A checked answer's summary is its spoken blocks, so only its sections show whether the evidence changed.
+            changed = displayed_sections(new["sections"]) != displayed_sections(old["sections"]) or (
+                not old.get("blocks") and new.get("summary") != old.get("summary")
+            )
+            if changed:
+                old.pop("blocks", None)  # they were written for the old evidence
+                old.pop("followUps", None)
                 old.setdefault(
                     "original",
                     {"summary": old.get("summary"), "sections": old["sections"]},

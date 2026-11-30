@@ -61,7 +61,7 @@ async function checkStory(page) {
   await closeDialog(page);
 
   await button(page, "Ask about Needs a receipt").click();
-  await page.getByText(/2026-07-05 · Malligai Jewellers · ₹2,000/).waitFor();
+  await page.getByText(/5 Jul 2026 · Malligai Jewellers · ₹2,000/).waitFor();
   await button(page, "Add July demo receipt").waitFor();
   await button(page, "Show Transactions transactions").click();
   await button(page, julyRow).waitFor();
@@ -253,7 +253,7 @@ async function checkBrowserVoice(page) {
   assert.equal(await page.evaluate(() => window.qaRecognitionLanguage), "en-IN");
   assert.equal(asks.length, 0, "Dictation must wait for Send.");
   await button(page, "Send question").click();
-  await page.getByText(/2026-07-05 · Malligai Jewellers · ₹2,000/).waitFor();
+  await page.getByText(/5 Jul 2026 · Malligai Jewellers · ₹2,000/).waitFor();
   assert.equal(asks.length, 1);
 }
 

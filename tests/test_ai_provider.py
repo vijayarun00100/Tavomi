@@ -150,7 +150,7 @@ class AIProviderTest(unittest.TestCase):
         send.assert_called_once()
         self.assertEqual(
             [s["title"] for s in answer["sections"]],
-            ["Gold scheme", "Recurring payments"],
+            ["Gold scheme", "Har mahine"],  # the person's own words, never the model's "paisa"
         )
 
     def test_unavailable_provider_uses_the_local_finance_answer(self):

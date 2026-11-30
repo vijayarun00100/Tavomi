@@ -359,7 +359,7 @@ class AcceptanceTest(unittest.TestCase):
         ):
             answer = self.ask("Which payment needs a receipt?")
             self.assertEqual((answer["answerMode"], provider.call_count), ("agent", 1))
-            self.assertIn("2026-07-05", answer["summary"])
+            self.assertIn("5 Jul 2026", answer["summary"])
             self.assertTrue(answer["sections"][0]["offerSampleReceipt"])
             self.assertEqual(answer["steps"][0], "Checking your records")
             self.assertIn("3 documents and 6 payments", answer["steps"][1])
@@ -375,6 +375,21 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn("R. Kumar", updated["summary"])
         self.assertIn("repair", " ".join(speech_reply["parts"]))
         self.assertIn("R. Kumar", " ".join(speech_reply["parts"]))
+
+    def test_a_checked_answer_drops_its_blocks_when_new_evidence_changes_it(self):
+        blocks = [{"type": "text", "text": "One payment of {p1.total} still needs a receipt", "fact": "p1", "chart": ""}]
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}),
+            patch("server.evidence_agent.request_topic_text",
+                  return_value=agent_step("answer", ids=["p1"], blocks=blocks, followUps=["Who was paid most?"])),
+        ):
+            answer = self.ask("Which payment needs a receipt?")
+            self.assertEqual(answer["blocks"][0]["text"], "One payment of ₹2,000 still needs a receipt")
+            self.assertEqual(answer["followUps"], ["Who was paid most?"])
+            updated = self.act("demoReceipt")["answers"][-1]
+        self.assertTrue(updated["updated"])
+        self.assertNotIn("blocks", updated)
+        self.assertNotIn("followUps", updated)
 
     def test_hindi_model_narration_is_private_and_uses_verified_amounts(self):
         with (

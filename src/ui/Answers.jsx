@@ -502,7 +502,7 @@ export function Answer({
 // Answers saved before chats existed each form their own.
 export const chatOf = (answer) => answer.chatId || answer.id;
 
-export function Chats({ state, openChat, newChat }) {
+export function Chats({ state, openChat }) {
   const [q, setQ] = useState("");
   const chats = new Map();
   for (const a of state.answers || []) {
@@ -514,10 +514,7 @@ export function Chats({ state, openChat, newChat }) {
     .filter(([, turns]) => turns.some((a) => a.question?.toLowerCase().includes(q.toLowerCase())))
     .sort(([, a], [, b]) => latest(b).localeCompare(latest(a)));
   return (
-    <Panel
-      title="Your chats"
-      action={<Button label="New chat" small icon="plus" onPress={newChat} />}
-    >
+    <Panel title="Your chats">
       <TourControl screen="Chats">
         <TextInput
           accessibilityLabel="Find a chat"

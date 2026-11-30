@@ -311,6 +311,7 @@ export function Composer({
         flexWrap: "wrap",
         justifyContent: "center",
         gap: 6,
+        maxWidth: "100%",
         paddingHorizontal: 8,
         marginBottom: 6,
       }}

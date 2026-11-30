@@ -83,8 +83,8 @@ function BubbleChart({ entries, total, activeKey, onPick }) {
             style={{
               position: "absolute", left, top, width: diameter, height: diameter,
               borderRadius: diameter / 2, justifyContent: "center", alignItems: "center",
-              backgroundColor: fill, borderWidth: activeKey === entry.key ? 3 : (diameter >= 20 ? 1.5 : 0),
-              borderColor: activeKey === entry.key ? C.ink : C.white,
+              backgroundColor: fill, borderWidth: diameter >= 20 ? 1.5 : 0,
+              borderColor: C.white,
             }}>
             {showShare && <T size={size} weight="700" color={color} allowFontScaling={false}
               style={[numeric, { lineHeight: size + 4, letterSpacing: -0.5 }]}>{share(entry.amount, total)}</T>}

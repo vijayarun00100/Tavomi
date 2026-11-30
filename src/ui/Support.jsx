@@ -277,6 +277,11 @@ export function Settings({
             Tavomi’s AI reads your questions, the records needed to answer them and uploaded images.
           </T>
         )}
+        {Boolean(features?.speechProvider) && (
+          <T size={12} color={C.muted}>
+            Read aloud sends the answer’s text to a speech service. Tavomi does not keep the audio.
+          </T>
+        )}
         {state.isDemo && !features?.google && (
           <T size={12} color={C.muted}>
             Google sign-in is unavailable in this deployment.

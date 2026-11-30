@@ -754,17 +754,23 @@ def entry_count(lang, count):
     )
 
 
-def money_flow(lang, rows):
+def money_flow(lang, rows, *, spoken=False):
     """Paid and received amounts, leaving out whichever side is empty."""
     paid = sum(t["amountPaise"] for t in rows if t["direction"] == "debit")
     received = sum(t["amountPaise"] for t in rows if t["direction"] == "credit")
     parts = []
     if paid:
         value = inr(paid)
-        parts.append(local_text(lang, f"Paid {value}.", f"செலுத்தியது {value}.", f"भुगतान {value}।"))
+        parts.append(
+            local_text(lang, f"Total payments were {value}.", f"மொத்தமாக {value} செலுத்தப்பட்டுள்ளது.", f"कुल {value} का भुगतान हुआ।")
+            if spoken else local_text(lang, f"Paid {value}.", f"செலுத்தியது {value}.", f"भुगतान {value}।")
+        )
     if received:
         value = inr(received)
-        parts.append(local_text(lang, f"Received {value}.", f"வரவு {value}.", f"प्राप्त {value}।"))
+        parts.append(
+            local_text(lang, f"The account received {value}.", f"கணக்கில் {value} வரவு வந்துள்ளது.", f"खाते में {value} आए।")
+            if spoken else local_text(lang, f"Received {value}.", f"வரவு {value}.", f"प्राप्त {value}।")
+        )
     return " ".join(parts)
 
 
@@ -804,6 +810,7 @@ def document_finding(doc, rows, lang):
     """Describe one file from what was extracted, with a link to the original."""
     own = sorted((t for t in rows if t["documentId"] == doc["id"]), key=lambda t: t["date"])
     locator = ""
+    spoken = ""
     if own:
         locator = own[0]["locator"]
         first, last = short_date(own[0]["date"]), short_date(own[-1]["date"])
@@ -817,6 +824,16 @@ def document_finding(doc, rows, lang):
                 local_text(lang, f"Names: {listed}.", f"பெயர்கள்: {listed}.", f"नाम: {listed}।"),
             ]
         )
+        spoken = " ".join(filter(None, (
+            local_text(
+                lang,
+                f"This statement has {count}. It covers {first} to {last}.",
+                f"இந்த அறிக்கையில் {count} உள்ளன. இது {first} முதல் {last} வரையிலான பதிவு.",
+                f"इस स्टेटमेंट में {count} हैं। ये {first} से {last} तक की हैं।",
+            ),
+            money_flow(lang, own, spoken=True),
+            local_text(lang, f"The names shown include {listed}.", f"இதில் {listed} ஆகிய பெயர்கள் உள்ளன.", f"इसमें {listed} जैसे नाम दिखते हैं।"),
+        )))
     elif doc.get("lines"):
         line = doc["lines"][0]
         locator = line.get("locator", "")
@@ -848,6 +865,7 @@ def document_finding(doc, rows, lang):
         name,
         text,
         own,
+        _spoken=spoken,
         citations=[{"documentId": doc["id"], "locator": locator, "label": name}],
     )
 

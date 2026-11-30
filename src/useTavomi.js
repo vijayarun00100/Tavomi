@@ -129,6 +129,7 @@ export function useTavomi() {
     legacyDemo.current = null;
     setCases([]); setStage('picker');
     await listCases(session.token);
+    return session.state;
   }, [listCases,switchCase]);
   const boot=useCallback(async()=>{
     setError('');
@@ -263,7 +264,7 @@ export function useTavomi() {
     const idToken=typeof credential === 'string' ? credential : await device.googleIdToken({googleClientId:features.googleClientId,apiBase:origin});
     if(!idToken)return null;
     const session=await request('session/google',null,{idToken});
-    await enterPicker(session);return session.state;
+    return enterPicker(session);
   }),[features.googleClientId,run,enterPicker]);
   const startDemo=useCallback(()=>run(async()=>{
     let session;
@@ -271,7 +272,7 @@ export function useTavomi() {
       try { session={token:legacyDemo.current,state:await request('state',legacyDemo.current)}; }
       catch(e){if(e.status!==401)throw e;}
     }
-    await enterPicker(session || await request('session/demo',null,{}));
+    return enterPicker(session || await request('session/demo',null,{}));
   }),[run,enterPicker]);
   const showPicker=useCallback(()=>run(async key=>{
     await discardVoice();
@@ -281,7 +282,10 @@ export function useTavomi() {
   const openCase=useCallback((caseId)=>run(async key=>{
     const data=await request('cases/select',key,{caseId});
     if (token.current!==key) return;
-    if (await switchCase({token:key,state:data})) setStage('workspace');
+    if (await switchCase({token:key,state:data})) {
+      setStage('workspace');
+      return data;
+    }
   }),[run,switchCase]);
   const createCase=useCallback((rawName)=>run(async key=>{
     const name=rawName.trim();
@@ -290,7 +294,10 @@ export function useTavomi() {
     const data=await request('cases/create',key,pendingCreation.current);
     if (token.current!==key) return;
     pendingCreation.current=null;
-    if (await switchCase({token:key,state:data})) setStage('workspace');
+    if (await switchCase({token:key,state:data})) {
+      setStage('workspace');
+      return data;
+    }
   }),[run,switchCase]);
   const setLanguage=useCallback(code=>{if(['ta','hi','en'].includes(code)){setDisplayLanguage(code);device.setValue('language',code).catch(report);}},[report]);
   const saveDraft=useCallback(text=>{
@@ -365,9 +372,10 @@ export function useTavomi() {
     await signOut();
     await startDemo();
     const sample=(await listCases())?.find(item=>item.isSampleCase);
-    if (sample) await openCase(sample.id);
+    if (sample) return openCase(sample.id);
   },[signOut,startDemo,listCases,openCase]);
-  return {state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
+  const fetchSpeech=useCallback((answerId,part,textOnly=false)=>request('speech',token.current,{answerId,part,textOnly},false,activeCase.current),[]);
+  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

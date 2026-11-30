@@ -27,6 +27,10 @@ AI_PROVIDERS = {
         "gloo-openai-gpt-6-luna",
     ),
 }
+# Services that read answers aloud. Order sets the priority when SPEECH_PROVIDER is blank.
+SPEECH_PROVIDERS = {
+    "thevoice": ("https://models.samsherv.in/v1/audio/speech", "omnivoice"),
+}
 PAN = re.compile(r"(?<![A-Z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Z0-9])", re.IGNORECASE)
 
 
@@ -35,8 +39,17 @@ def voice_provider():
 
 
 def ai_config():
-    selected = os.getenv("AI_PROVIDER", "").strip().lower()
-    for name, (url, default_model) in AI_PROVIDERS.items():
+    return configured_provider(AI_PROVIDERS, "AI_PROVIDER")
+
+
+def speech_config():
+    return configured_provider(SPEECH_PROVIDERS, "SPEECH_PROVIDER")
+
+
+def configured_provider(providers, setting):
+    """(name, url, key, model) of the chosen provider, or of the first one with a key."""
+    selected = os.getenv(setting, "").strip().lower()
+    for name, (url, default_model) in providers.items():
         if selected and name != selected:
             continue
         key = os.getenv(f"{name.upper()}_API_KEY", "").strip()
@@ -119,11 +132,13 @@ def features():
     )
     provider = voice_provider()
     ai = ai_config()
+    speech = speech_config()
     return {
         "google": bool(google),
         "googleClientId": google or None,
         "groq": bool(os.getenv("GROQ_API_KEY")),
         "aiProvider": ai[0] if ai else None,
+        "speechProvider": speech[0] if speech else None,
         "wispr": provider is not None,
         "voiceProvider": provider,
         "voiceMaxSeconds": WISPR_MAX_SECONDS if provider else None,

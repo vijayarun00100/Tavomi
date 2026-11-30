@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { TextInput, View } from "react-native";
 import { TourControl } from "./CaseTour";
 import {
@@ -310,9 +310,10 @@ const sampleReceiptIds = {
   july: "1ad2e449-94ff-5fde-bfd0-a32b59e5a3f8",
   mismatch: "bb914a1c-de07-5e06-b366-8050cd54375d",
 };
-export function FileManager({ state, onOpen, upload, demoReceipt, resetSample, busy, createFolder, moveDocuments, openArchive }) {
+export function FileManager({ state, onOpen, upload, demoReceipt, resetSample, busy, createFolder, moveDocuments, openArchive,
+  routeFolder, onFolderChange }) {
   const [q, setQ] = useState("");
-  const [folderId, setFolderId] = useState(null);
+  const [folderId, setFolderId] = useState(routeFolder ?? null);
   const [newFolder, setNewFolder] = useState(false), [name, setName] = useState("");
   const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState([]), [moving, setMoving] = useState(false);
   const [message, setMessage] = useState("");
@@ -325,8 +326,15 @@ export function FileManager({ state, onOpen, upload, demoReceipt, resetSample, b
   function clearSelection() {
     setSelecting(false); setMoving(false); setSelected([]);
   }
-  function openFolder(id) {
+  function resetFolderView(id) {
     setFolderId(id); setQ(""); setMessage(""); setNewFolder(false); setName(""); clearSelection();
+  }
+  useEffect(() => {
+    if (routeFolder !== undefined && routeFolder !== folderId) resetFolderView(routeFolder);
+  }, [routeFolder, folderId]);
+  function openFolder(id) {
+    resetFolderView(id);
+    onFolderChange?.(id);
   }
   async function addFolder() {
     const trimmed = name.trim();

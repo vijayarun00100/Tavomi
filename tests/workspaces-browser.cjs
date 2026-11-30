@@ -545,7 +545,16 @@ async function runCase(browser, viewport, phone) {
     await btn("Open folder Bank statements").click();
     await page.getByText("This folder is empty", { exact: true }).waitFor();
     assert.equal(await inspect.count(), 0);
+    const folderUrl = page.url();
+    assert.match(new URL(folderUrl).pathname, /\/documents\/folders\/[\w-]+$/);
     await page.reload();
+    await page.getByText("This folder is empty", { exact: true }).waitFor();
+    assert.equal(page.url(), folderUrl);
+    await page.goBack();
+    await btn("Open folder Bank statements").waitFor();
+    await page.goForward();
+    await page.getByText("This folder is empty", { exact: true }).waitFor();
+    await btn("Switch workspace").click();
     await picker.waitFor();
     await btn("Open " + workspace).waitFor();
     if (!phone) await capture(page, "workspaces");

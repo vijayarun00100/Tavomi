@@ -264,7 +264,7 @@ class AcceptanceTest(unittest.TestCase):
             ),
             patch(
                 "server.evidence_agent.request_topic_text",
-                return_value=agent_step("answer", ids=["p1"]),
+                return_value=agent_step("answer", ids=["p1"], narration=["findings"]),
             ) as provider,
         ):
             answer = self.ask("Which payment needs a receipt?")
@@ -273,10 +273,46 @@ class AcceptanceTest(unittest.TestCase):
             self.assertTrue(answer["sections"][0]["offerSampleReceipt"])
             self.assertEqual(answer["steps"][0], "Checking your records")
             self.assertIn("3 documents and 6 payments", answer["steps"][1])
+            self.assertNotIn("_narration", answer)
             updated = self.act("demoReceipt")["answers"][-1]
+            speech_reply = self.ok(self.client.post(
+                "/api/speech", headers=self.headers,
+                json={"answerId": answer["id"], "textOnly": True},
+            ))
+            self.assertEqual(provider.call_count, 1)
         self.assertTrue(updated["updated"])
         self.assertIn("repair", updated["changeNote"])
         self.assertIn("R. Kumar", updated["summary"])
+        self.assertIn("repair", " ".join(speech_reply["parts"]))
+        self.assertIn("R. Kumar", " ".join(speech_reply["parts"]))
+
+    def test_hindi_model_narration_is_private_and_uses_verified_amounts(self):
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key", "SPEECH_PROVIDER": "device"}),
+            patch("server.evidence_agent.request_topic_text") as provider,
+        ):
+            for opening in ("findings", "कोई भुगतान नहीं हुआ।"):
+                with self.subTest(opening=opening):
+                    provider.return_value = agent_step("answer", ids=["p1"], narration=[opening])
+                    answer = self.ask("What does the statement contain?", "hi")
+                    self.assertIn("₹7,500", answer["summary"])
+                    self.assertNotIn("_narration", answer)
+                    self.assertNotIn("_spoken", answer["sections"][0])
+                    result = self.ok(self.client.post(
+                        "/api/speech", headers=self.headers,
+                        json={"answerId": answer["id"], "textOnly": True},
+                    ))
+                    self.assertNotIn("audio", result)
+                    words = " ".join(result["parts"])
+                    self.assertIn("इस स्टेटमेंट में छः प्रविष्टियाँ हैं।", words)
+                    self.assertIn("पाँच मई दो हज़ार छब्बीस", words)
+                    self.assertIn("सात हज़ार पाँच सौ रुपये", words)
+                    self.assertIn("आठ सौ साठ रुपये", words)
+                    self.assertIn("DEMO INDUSTRIES DIV", words)
+                    self.assertNotIn("₹7,500", words)
+                    self.assertNotIn("कोई भुगतान नहीं हुआ।", words)
+                    self.assertEqual("आपके रिकॉर्ड में यह जानकारी मिली है।" in words, opening == "findings")
+            self.assertEqual(provider.call_count, 2)
 
     def test_agent_can_read_the_open_document_without_a_second_search(self):
         self.open_test_workspace("direct-document-fictional-owner")

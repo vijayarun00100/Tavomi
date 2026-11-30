@@ -79,4 +79,4 @@ Then ask “Appa account-la insurance payment irukka?”. All three payments are
 - With a Gloo or Groq key, the model answers every question: it picks from Tavomi's findings and tools, and can quote a document. Without a key, Tavomi's own rules answer. Amounts, dates and source links always come from the records.
 - With a Gloo vision model, uploaded photos and scans are read by it. Without one, they are read on the server.
 
-[Provider settings](README.md#providers-and-private-materials) lists the keys.
+[Environment variables](README.md#environment-variables) lists the keys.

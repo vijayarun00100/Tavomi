@@ -27,7 +27,8 @@ def spoken_text(answer):
     findings = narration(answer) or answer.get("summary") or " ".join(
         section.get("text", "") for section in answer.get("sections", [])
     )
-    text = mask(" ".join(filter(None, [answer.get("changeNote"), findings])))
+    coverage = (answer.get("coverage") or {}).get("notice")
+    text = mask(" ".join(filter(None, [answer.get("changeNote"), findings, coverage])))
     language = answer.get("language", "en")
     if language in LANGUAGES:
         text = spoken_numbers(text, language)

@@ -573,6 +573,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     [tourIndex, setTourIndex] = useState(null),
     [currentChatId, setChatId] = useState(null),
     [selected, setSelected] = useState([]),
+    [failedTurns, setFailedTurns] = useState({}),
     [notice, setNotice] = useState(""),
     [reading, setReading] = useState(null),
     [preparingVoice, setPreparingVoice] = useState(false),
@@ -592,7 +593,6 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     readRun = useRef(0),
     focusRecordingControls = useRef(false),
     spokenDraft = useRef(""),
-    pendingAsk = useRef(null),
     recordFocus = useRef(null),
     threadTop = useRef(0),
     shownTurn = useRef(null),
@@ -615,7 +615,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     }
     if (location.record) {
       const { type, id } = location.record;
-      recordFocus.current = type === "row" ? { transactionId: id } : { documentId: id };
+      rememberRecord(type === "row" ? { transactionId: id } : { documentId: id });
     }
   }, [location]);
   useEffect(() => {
@@ -742,13 +742,16 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       if (entry && record.locator) sourceLocators.current.set(entry, record.locator);
     } else setModal(record);
   }
+  function rememberRecord(focus) {
+    recordFocus.current = { focus, screen, chatId: screen === "Ask Tavomi" ? chatId : null };
+  }
   function rowDetail(t) {
-    recordFocus.current = {transactionId: t.id};
+    rememberRecord({ transactionId: t.id });
     openRecord({ type: "row", id: t.id });
   }
   function fileDetail(d, locator) {
     if (d) {
-      recordFocus.current = {documentId: d.id};
+      rememberRecord({ documentId: d.id });
       openRecord({ type: "file", id: d.id, locator });
     }
   }
@@ -784,7 +787,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     if (result) setNotice("Family category saved.");
     return Boolean(result);
   }
-  async function onAsk(raw) {
+  async function onAsk(raw, selectedIds = []) {
     const question = String(raw || "").trim();
     if (!question || busyRef.current || withRequest.current) return;
     if (isUrgent(question)) {
@@ -817,7 +820,6 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     const inChat = screen === "Ask Tavomi" && Boolean(chatId);
     const thread = inChat ? chatTurns() : [];
     const lastTurn = thread[thread.length - 1];
-    const currentAnswer = lastTurn || state.answers?.[state.answers.length - 1];
     const receipts = receiptCommand(question, state);
     if (receipts && (receipts.length || !features.aiProvider || state.isSampleCase)) {
       if (draftRef.current.trim() === question) saveDraft("");
@@ -831,37 +833,42 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       );
     if (
       confirmsCategory &&
-      currentAnswer?.proposedAction?.type === "categorize"
+      lastTurn?.proposedAction?.type === "categorize"
     ) {
-      if (await applyProposal(currentAnswer.proposedAction)) saveDraft("");
+      if (await applyProposal(lastTurn.proposedAction)) saveDraft("");
       return;
     }
-    // The opened payment or file joins the question only when the words point at it.
-    const pointed = recordFocus.current && /\b(this|that|it)\b|இந்த|இது|அந்த|यह|इस|वह/iu.test(question);
-    const focus = pointed ? recordFocus.current : lastTurn ? {answerId: lastTurn.id} : {};
-    const args = JSON.stringify([question, language, selected, focus, inChat ? chatId : null]);
-    if (pendingAsk.current?.args !== args) {
-      const unique = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-      pendingAsk.current = {args, id: "q-" + unique, chat: inChat ? chatId : "chat-" + unique};
+    const failed = inChat && failedTurns[chatId]?.payload;
+    if (failed && failed.question === question && failed.language === language) {
+      return submitQuestion(failed);
     }
+    const source = recordFocus.current;
+    const pointed = source?.screen === screen && source.chatId === (inChat ? chatId : null)
+      && /\b(this|that|it)\b|இந்த|இது|அந்த|यह|इस|वह/iu.test(question);
+    const focus = pointed ? source.focus : lastTurn ? { answerId: lastTurn.id } : {};
+    const unique = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    return submitQuestion({
+      question, language, selectedIds, focus,
+      chatId: inChat ? chatId : "chat-" + unique,
+      requestId: "q-" + unique,
+    });
+  }
+  async function submitQuestion(payload) {
+    if (busyRef.current || withRequest.current) return;
     withRequest.current = true;
-    // Show the question and its progress in the chat at once.
-    setChatId(pendingAsk.current.chat);
-    move("Ask Tavomi", false, pendingAsk.current.chat, location?.screen === "Ask Tavomi" && !location.chatId);
+    const { question, chatId: thread } = payload;
+    setChatId(thread);
+    move("Ask Tavomi", false, thread, location?.screen === "Ask Tavomi" && !location.chatId);
     try {
-      const next = await doAct("ask", {
-        question,
-        language,
-        selectedIds: selected,
-        focus,
-        chatId: pendingAsk.current.chat,
-        requestId: pendingAsk.current.id,
+      const next = await act("ask", payload);
+      setFailedTurns(current => {
+        if (!current[thread]) return current;
+        const { [thread]: finished, ...remaining } = current;
+        return remaining;
       });
-      if (next?.answers?.length) {
-        pendingAsk.current = null;
-        const saved = next.answers.find((a) => a.id === next.answerId) || next.answers[next.answers.length - 1];
+      const saved = next.answers?.find(a => a.id === next.answerId);
+      if (saved) {
         freshAnswer.current = saved.id;
-        setChatId(chatOf(saved));
         recordFocus.current = null;
         if (draftRef.current.trim() === question) saveDraft("");
         if (spokenDraft.current && question === spokenDraft.current) {
@@ -869,6 +876,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           if (!location || visibleChat.current === chatOf(saved)) void onRead(saved);
         }
       }
+    } catch (e) {
+      if (!e?.expiredSession) setFailedTurns(current => ({
+        ...current, [thread]: { payload, message: e?.message || "Tavomi couldn’t finish this answer." },
+      }));
     } finally {
       withRequest.current = false;
     }
@@ -915,7 +926,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     const run = readRun.current;
     const current = () => run === readRun.current;
     // An updated answer leads with what the new evidence changed.
-    const words = masked([a.changeNote, a.summary || answerText(a)].filter(Boolean).join(" "));
+    const words = masked([a.changeNote, a.summary || answerText(a), a.summary && a.coverage?.notice].filter(Boolean).join(" "));
     const finished = (error) => {
       if (!current()) return;
       setReading(null);
@@ -986,6 +997,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   function answerPage() {
     const thread = chatTurns();
     const pending = api.questionProgress?.chatId === chatId ? api.questionProgress : null;
+    const failed = failedTurns[chatId];
     return (
       <View
         onLayout={(e) => { threadTop.current = e.nativeEvent.layout.y; }}
@@ -995,7 +1007,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           <Button small icon="chat" label="All chats" onPress={() => go("Chats")} />
           <Button small icon="plus" label="New chat" onPress={startChat} />
         </View>
-        {!thread.length && !pending && (
+        {!thread.length && !pending && !failed && (
           <Empty
             icon="chat"
             title="New chat"
@@ -1049,13 +1061,14 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             />
           </View>
         ))}
-        {pending && (
+        {(pending || failed) && (
           <View
             onLayout={(e) => {
               scroll.current?.scrollTo({ y: threadTop.current + e.nativeEvent.layout.y, animated: false });
             }}
           >
-            <PendingTurn progress={pending} />
+            <PendingTurn progress={pending} failure={failed} busy={busy}
+              onRetry={() => submitQuestion(failed.payload)} />
           </View>
         )}
         {composer(true)}
@@ -1093,7 +1106,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           setSelected={setSelected}
           busy={busy}
           askSelected={() =>
-            onAsk("Show the total for the selected transactions")
+            onAsk("Show the total for the selected transactions", selected)
           }
           recategorize={() => setModal({ type: "category" })}
         />

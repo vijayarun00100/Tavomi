@@ -257,6 +257,53 @@ class AcceptanceTest(unittest.TestCase):
                 answer = self.ok(send())["answers"][-1]
             self.assertEqual(answer["answerMode"], "agent")
 
+    def test_no_matches_reports_which_statement_was_checked_and_the_unreadable_page(self):
+        self.open_test_workspace("coverage-fictional-owner")
+        statement = self.upload(
+            "ledger.csv", b"Date,Description,Debit,Reference\n2026-06-01,Nila Loom,100,QA-LEDGER\n"
+        )
+        with patch("server.worker.recognize", return_value=""):
+            scan = self.upload("partial.pdf", mixed_scan())
+        self.assertEqual(scan["unreadableLocations"], ["Page 1"])
+        expected = [{"documentId": scan["id"], "status": "partial", "locations": ["Page 1"]}]
+
+        local = self.ask("Show debt repayments")
+        self.assertEqual(local["coverage"]["checkedDocumentIds"], [statement["id"]])
+        self.assertEqual(local["coverage"]["incomplete"], expected)
+
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}),
+            patch("server.evidence_agent.request_topic_text", side_effect=[
+                agent_step("total", query="Mortgage"), agent_step("answer", ids=["f1"]),
+            ]),
+        ):
+            agent = self.ask("Show mortgage repayments", language="hi")
+        self.assertEqual(agent["coverage"]["checkedDocumentIds"], [statement["id"]])
+        self.assertEqual(agent["coverage"]["incomplete"], expected)
+        self.assertEqual(self.state()["answers"][-1]["coverage"], agent["coverage"])
+        spoken = self.ok(self.client.post(
+            "/api/speech", headers=self.headers,
+            json={"answerId": agent["id"], "textOnly": True},
+        ))
+        self.assertIn("कुछ रिकॉर्ड उपलब्ध नहीं थे", " ".join(spoken["parts"]))
+
+    def test_evidence_changed_during_answer_releases_the_retry(self):
+        payload = {"type": "ask", "question": "Who is R. Kumar?", "requestId": "changed"}
+        def send():
+            return self.client.post("/api/action", headers=self.headers, json=payload)
+
+        def change_evidence(*_args, **_kwargs):
+            self.upload("new.txt", b"Fictional evidence about an open payment.")
+            return agent_step("answer", ids=["p1"])
+
+        with patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}):
+            with patch("server.evidence_agent.request_topic_text", side_effect=change_evidence):
+                response = send()
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("Your records changed", response.json()["detail"])
+            with patch("server.evidence_agent.request_topic_text", return_value=agent_step("answer", ids=["p1"])):
+                self.assertEqual(len(self.ok(send())["answers"]), 1)
+
     def test_model_answers_from_prepared_findings_and_they_follow_new_evidence(self):
         with (
             patch.dict(

@@ -55,7 +55,7 @@ Run `node tests/navigation-browser.cjs http://127.0.0.1:8765` against Docker Com
 
 ## Question scope and retry
 
-Run `node tests/question-reliability-browser.cjs http://127.0.0.1:8765` to check that a new chat starts with fresh scope, an explicit transaction selection stays attached to its question, Retry reuses the same request, and the answer shows which pages need a clearer copy. The test uses a fictional workspace and simulates the answer responses at desktop and phone widths.
+Run `node tests/question-reliability-browser.cjs http://127.0.0.1:8765` to check selected follow-ups, explicitly widening scope, draft isolation after navigation and reload, Retry, coverage, and the pinned composer while an answer is pending. The test uses a fictional workspace and simulates answer responses at desktop and phone widths. Set `TAVOMI_QUESTION_SCREENSHOTS` to save screenshots.
 
 ## Account avatar in Chromium
 

@@ -27,7 +27,9 @@ To start again at any point, go to **Case settings → Reset sample**.
 
 ## Keep asking
 
-Follow-up questions typed under an answer stay in that chat. To start a separate conversation, open **Chats** and type or dictate a question in the composer at the bottom.
+Follow-up questions stay in their chat. To start a separate conversation, open **Chats** and type or dictate a question in the composer at the bottom.
+
+To ask about specific payments, select them in **Transactions** and choose **Ask about selection**. The composer shows how many transactions are in scope. Follow-ups use those transactions until you choose **Search all records**.
 
 | Ask or choose | What you get |
 | --- | --- |
@@ -42,7 +44,7 @@ Follow-up questions typed under an answer stay in that chat. To start a separate
 | “What was the biggest payment?” | The three ₹2,000 jeweller payments. |
 | “Which payments should I be worried about?” | The payment to check first. |
 
-To take the findings with you, choose **Make visit note** under an answer, save it, then **Preview export** in **Visit notes**.
+To take the findings with you, open **More** under an answer and choose **Make visit note**. Save it, then choose **Preview export** in **Visit notes**.
 
 ## Ask in your own language
 

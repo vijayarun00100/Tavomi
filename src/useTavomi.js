@@ -7,6 +7,18 @@ import {effectiveVoiceProvider} from './voice';
 const origin = device.apiOrigin ?? (Platform.OS === 'web' ? '' : Platform.OS === 'android' ? 'http://10.0.2.2:8765' : 'http://127.0.0.1:8765');
 const baseFeatures = {wispr:false, groq:false, google:null, support:{recordings:[],contacts:supportContacts}};
 const idleVoice = {phase:'idle', status:'', needsKeyboard:false};
+function readDrafts(raw, legacy) {
+  if (!raw) return legacy ? { workspace: { text: legacy } } : {};
+  try {
+    const drafts = JSON.parse(raw);
+    if (!drafts || Array.isArray(drafts) || typeof drafts !== 'object') return {};
+    return Object.fromEntries(Object.entries(drafts).filter(([id, entry]) =>
+      (id === 'workspace' || id.startsWith('chat:')) && entry && typeof entry.text === 'string'
+      && (entry.selectedIds === undefined || (Array.isArray(entry.selectedIds)
+        && entry.selectedIds.length <= 500 && entry.selectedIds.every(item => typeof item === 'string'))),
+    ));
+  } catch { return {}; }
+}
 function workspaceRequestId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   // Older native runtimes need a local retry identifier. Ownership is assigned by the server.
@@ -49,7 +61,7 @@ export function useTavomi() {
   const [ready, setReady] = useState(false), [error, setError] = useState(''), [pending,setPending] = useState(0);
   const [features,setFeatures]=useState(baseFeatures);
   const voiceProvider=effectiveVoiceProvider(features.voiceProvider);
-  const [language,setDisplayLanguage]=useState('en'), [draft,setDraft]=useState('');
+  const [language,setDisplayLanguage]=useState('en'), [drafts,setDrafts]=useState({});
   const [questionProgress, setQuestionProgress] = useState(null);
   const [voiceState,setVoiceState]=useState(idleVoice);
   // Audio callbacks update the meter independently of the workspace render cycle.
@@ -58,8 +70,20 @@ export function useTavomi() {
   const token = useRef(''), alive = useRef(true), draftKey=useRef(''), generation=useRef(0), updates=useRef(0);
   const activeCase = useRef(null), legacyDemo = useRef(null), pendingCreation = useRef(null);
   const caseListVersion = useRef(0);
-  const chain=useRef(Promise.resolve()), draftTimer=useRef(null);
+  const chain=useRef(Promise.resolve()), draftTimer=useRef(null), draftEntries=useRef({}), draftWrite=useRef(null);
   const report = useCallback(cause => {if (alive.current) setError(cause?.message || 'Could not reach Tavomi.');}, []);
+  const flushDrafts = useCallback(() => {
+    clearTimeout(draftTimer.current);
+    const write = draftWrite.current;
+    if (!write) return;
+    draftWrite.current = null;
+    const safe = Object.fromEntries(Object.entries(write.entries).map(([id, entry]) => {
+      const text = entry.text || '';
+      return [id, { ...entry, text: (isUrgent(text) || wantsSupport(text)) ? '' : text
+        .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/gi, '[PAN hidden]').replace(/\b\d{9,18}\b/g, '[number hidden]') }];
+    }));
+    return device.setValue(write.key, JSON.stringify(safe)).catch(report);
+  }, [report]);
   const discardVoice = useCallback(() => {
     voiceSession.current = null;
     microphoneLevel.current = 0;
@@ -67,14 +91,14 @@ export function useTavomi() {
     return device.stopVoice({discard:true}).catch(()=>{});
   }, []);
   const clearSession = useCallback(() => {
-    ++generation.current; ++updates.current; clearTimeout(draftTimer.current);
+    ++generation.current; ++updates.current; void flushDrafts();
     token.current=''; activeCase.current=null; draftKey.current=''; legacyDemo.current=null;
     pendingCreation.current=null;
     void discardVoice();
     device.stopSpeech();device.stopRecordingPlayback();
-    setDraft('');setCases([]);setState(null);setStage('welcome');setError('');
+    draftEntries.current={};setDrafts({});setCases([]);setState(null);setStage('welcome');setError('');
     setQuestionProgress(null);
-  }, [discardVoice]);
+  }, [discardVoice,flushDrafts]);
   const handleError = useCallback((e, key) => {
     if (key !== token.current) return;
     if (key && e.expiredSession) {
@@ -92,8 +116,12 @@ export function useTavomi() {
       if ((e.key === 'tavomi:session' || e.key === null) && token.current && e.newValue !== token.current) clearSession();
     };
     window.addEventListener('storage', changed);
-    return () => window.removeEventListener('storage', changed);
-  }, [clearSession]);
+    window.addEventListener('pagehide', flushDrafts);
+    return () => {
+      window.removeEventListener('storage', changed);
+      window.removeEventListener('pagehide', flushDrafts);
+    };
+  }, [clearSession,flushDrafts]);
   const listCases = useCallback(async (key = token.current) => {
     const version = ++caseListVersion.current;
     try {
@@ -106,21 +134,25 @@ export function useTavomi() {
   }, [handleError]);
   const switchCase=useCallback(async(session)=>{
     const nonce=++generation.current;
+    await flushDrafts();
     await discardVoice();
     if (!alive.current || generation.current!==nonce) return false;
     device.stopSpeech();device.stopRecordingPlayback();
     token.current=session.token;
     activeCase.current=session.state.caseId;
     ++updates.current;
-    clearTimeout(draftTimer.current);
     await device.setValue('session',session.token);
-    draftKey.current=session.state.caseId ? 'draft:'+session.state.userId+':'+session.state.caseId : '';
-    const saved=draftKey.current ? await device.getValue(draftKey.current) : '';
+    const suffix = session.state.caseId ? `${session.state.userId}:${session.state.caseId}` : '';
+    const storageKey = suffix ? 'drafts:' + suffix : '';
+    const saved = storageKey ? await device.getValue(storageKey) : null;
+    const legacy = suffix && !saved ? await device.getValue('draft:' + suffix) : null;
     if (!alive.current || generation.current!==nonce) return;
+    draftKey.current=storageKey;
+    draftEntries.current=readDrafts(saved,legacy);
     setQuestionProgress(null);
-    setDraft(saved||'');setState(session.state);setError('');
+    setDrafts(draftEntries.current);setState(session.state);setError('');
     return true;
-  },[discardVoice]);
+  },[discardVoice,flushDrafts]);
   const enterPicker = useCallback(async (session) => {
     if (!await switchCase(session)) return;
     await device.setValue('entry', session.state.isDemo ? 'guest' : 'google');
@@ -149,7 +181,7 @@ export function useTavomi() {
     } catch(e) {report(e);}
     finally {if(alive.current)setReady(true);}
   },[report,enterPicker]);
-  useEffect(()=>{alive.current=true;boot();return()=>{alive.current=false;clearTimeout(draftTimer.current);void discardVoice();device.stopSpeech();device.stopRecordingPlayback();};},[boot,discardVoice]);
+  useEffect(()=>{alive.current=true;boot();return()=>{alive.current=false;void flushDrafts();void discardVoice();device.stopSpeech();device.stopRecordingPlayback();};},[boot,discardVoice,flushDrafts]);
   const refresh=useCallback(async()=>{
     if (!token.current) return boot();
     const version=updates.current, key=token.current;
@@ -202,7 +234,8 @@ export function useTavomi() {
     const body={...payload,type};
     if(type==='ask'){
       if(isUrgent(body.question))throw new Error('Open Take a Moment for immediate support.');
-      setQuestionProgress({requestId: body.requestId, caseId: activeCase.current, chatId: body.chatId, question: body.question, message: 'Checking your records'});
+      setQuestionProgress({requestId: body.requestId, caseId: activeCase.current, chatId: body.chatId, question: body.question,
+        selectedIds: body.selectedIds, message: 'Checking your records'});
     }
     try {
       const data=await request('action',key,body,false,activeCase.current);
@@ -297,14 +330,22 @@ export function useTavomi() {
     }
   }),[run,switchCase]);
   const setLanguage=useCallback(code=>{if(['ta','hi','en'].includes(code)){setDisplayLanguage(code);device.setValue('language',code).catch(report);}},[report]);
-  const saveDraft=useCallback(text=>{
-    setDraft(text);clearTimeout(draftTimer.current);
+  const saveDraft=useCallback((id, update)=>{
+    const current = draftEntries.current[id] || {};
+    const next = typeof update === 'function' ? update(current) : { ...current, ...update };
+    if (next === current) return;
+    const entries = { ...draftEntries.current };
+    if (next.text || Array.isArray(next.selectedIds)) entries[id] = next;
+    else delete entries[id];
+    draftEntries.current = entries;
+    setDrafts(entries);
     const key=draftKey.current;
     if(key) {
-      const safe= (isUrgent(text)||wantsSupport(text))? '' : text.replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/gi,'[PAN hidden]').replace(/\b\d{9,18}\b/g,'[number hidden]');
-      draftTimer.current=setTimeout(()=>{device.setValue(key,safe).catch(report);},160);
+      draftWrite.current={key,entries};
+      clearTimeout(draftTimer.current);
+      draftTimer.current=setTimeout(flushDrafts,160);
     }
-  },[report]);
+  },[flushDrafts]);
   const start=useCallback(async onText=>{
     if (voiceSession.current) return;
     const session = {};
@@ -372,7 +413,7 @@ export function useTavomi() {
     if (sample) return openCase(sample.id);
   },[signOut,startDemo,listCases,openCase]);
   const fetchSpeech=useCallback((answerId,part,textOnly=false)=>request('speech',token.current,{answerId,part,textOnly},false,activeCase.current),[]);
-  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,draft,saveDraft,questionProgress,
+  return {fetchSpeech,state,stage,cases,startDemo,resetSample,showPicker,openCase,createCase,ready,busy:pending>0,error,refresh,act,upload,loadPreview,signIn,signOut,refreshGooglePhoto,features,voiceProvider,language,setLanguage,drafts,saveDraft,questionProgress,
     voice:{starting:voiceState.phase==='starting',active:voiceState.phase==='listening',transcribing:voiceState.phase==='transcribing',
       needsKeyboard:voiceState.needsKeyboard,status:voiceState.status,microphoneLevel,start,stop},speak:device.speak,stopSpeech:device.stopSpeech,copyText:device.copyText,
     exportText:device.exportText,playRecording:device.playRecording,stopRecordingPlayback:device.stopRecordingPlayback};

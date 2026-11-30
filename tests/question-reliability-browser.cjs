@@ -7,6 +7,7 @@ const { button, exploreDemo, openListedWorkspace, sampleName } = require("./brow
 const url = new URL(process.argv[2] || "http://127.0.0.1:8765");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), "Use a local server.");
 const question = "Did this account receive any dividends?";
+const selectedQuestion = "What was this payment for?";
 const screenshots = process.env.TAVOMI_QUESTION_SCREENSHOTS;
 
 async function check(browser, viewport) {
@@ -14,6 +15,7 @@ async function check(browser, viewport) {
   page.setDefaultTimeout(10000);
   const failure = page.getByTestId("question-failure");
   const composer = page.getByTestId("question-composer");
+  const scope = page.getByTestId("chat-scope");
   const sent = [];
   const errors = [];
   let releaseFollowUp;
@@ -42,13 +44,14 @@ async function check(browser, viewport) {
       assert.equal(payload.type, "ask");
       sent.push(payload);
       if (sent.length === 5) await waitForRelease;
-      if (sent.length % 2 === 1) {
+      if ([1, 3, 5].includes(sent.length)) {
         await route.fulfill({ status: 503, json: { detail: "Tavomi couldn’t finish this answer." } });
         return;
       }
       const answer = {
         id: "qa-" + sent.length, question: payload.question, chatId: payload.chatId,
         createdAt: "2026-07-05T00:00:00Z", rating: 0,
+        selectedIds: payload.selectedIds, scope: payload.selectedIds.length ? "selection" : "workspace",
         sections: payload.selectedIds.length
           ? [{ title: "Selected transactions", text: "One selected payment totaling ₹2,000.", transactionIds: payload.selectedIds }]
           : [{ title: "Dividends", text: "No dividends found in the available records." }],
@@ -69,6 +72,7 @@ async function check(browser, viewport) {
     await page.getByRole("button", { name: /^View Malligai Jewellers/ }).first().click();
     await button(page.getByRole("dialog"), "Close dialog").click();
     await chats();
+    await scope.getByText("All workspace records").waitFor();
     await composer.getByRole("textbox").fill(question);
     await button(composer, "Send question").click();
     await failure.getByText(question, { exact: true }).waitFor();
@@ -87,6 +91,19 @@ async function check(browser, viewport) {
 
     await button(page, "Transactions").click();
     await button(page, "Ask about selection").click();
+    await scope.getByText("1 selected transaction").waitFor();
+    assert.equal(sent.length, 2, "Opening a selection chat should wait for a question.");
+    const input = composer.getByRole("textbox");
+    assert.equal(await input.inputValue(), "");
+    await input.fill(selectedQuestion);
+    await button(page, "All chats").click();
+    await scope.getByText("All workspace records").waitFor();
+    assert.equal(await input.inputValue(), "", "A selection draft leaked into the Chats composer.");
+    await button(page, "Open chat " + selectedQuestion).click();
+    await page.reload();
+    await scope.getByText("1 selected transaction").waitFor();
+    assert.equal(await input.inputValue(), selectedQuestion);
+    await button(composer, "Send question").click();
     await failure.waitFor();
     assert.equal(sent[2].selectedIds.length, 1);
     assert.equal(sent[2].language, "ta");
@@ -95,14 +112,22 @@ async function check(browser, viewport) {
     await failure.waitFor({ state: "hidden" });
     assert.deepEqual(sent[3], sent[2]);
     await page.getByText("One selected payment totaling ₹2,000.").waitFor();
+    await button(page, "Read aloud").waitFor();
+    assert.equal(await button(page, "Copy").count(), 0);
+    await button(page, "More answer actions").click();
+    await button(page, "Copy").waitFor();
+    await button(page, "More answer actions").click();
     await capture("selected-answer");
 
-    const input = composer.getByRole("textbox");
     await input.fill("What were these payments for?");
     const surface = () => input.evaluate(element => getComputedStyle(element.parentElement).backgroundColor);
     const enabledSurface = await surface();
+    const followUp = page.waitForRequest(r => r.method() === "POST" && new URL(r.url()).pathname === "/api/action");
     await input.press("Enter");
     await page.getByTestId("question-progress").waitFor();
+    const selectedFollowUp = (await followUp).postDataJSON();
+    assert.deepEqual(selectedFollowUp.selectedIds, sent[2].selectedIds);
+    assert.equal(selectedFollowUp.chatId, sent[2].chatId);
     const locked = await input.evaluate(element => ({
       readOnly: element.readOnly,
       disabled: element.getAttribute("aria-disabled"),
@@ -113,7 +138,12 @@ async function check(browser, viewport) {
     assert.deepEqual(locked, { readOnly: true, disabled: "true", focused: false,
       pointerEvents: "none", caret: "rgba(0, 0, 0, 0)" });
     assert.notEqual(await surface(), enabledSurface);
-    await composer.scrollIntoViewIfNeeded();
+    const beforeScroll = await composer.boundingBox();
+    const thread = page.getByTestId("chat-thread-scroll");
+    await thread.evaluate(el => { el.scrollTop = 0; });
+    const afterScroll = await composer.boundingBox();
+    assert.equal(afterScroll.y, beforeScroll.y, "Scrolling the thread moved the composer.");
+    await thread.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await capture("processing-after");
     releaseFollowUp();
     await failure.waitFor();
@@ -122,7 +152,24 @@ async function check(browser, viewport) {
     assert.equal(await input.evaluate(element => element === document.activeElement), true);
     await button(page, "All chats").click();
     await page.getByTestId("chat-list-scroll").waitFor();
+    assert.equal(await input.inputValue(), "", "A failed follow-up leaked into the Chats composer.");
     await capture("chats");
+    await button(page, "Open chat " + selectedQuestion).click();
+    assert.equal(await input.inputValue(), "What were these payments for?");
+    await button(scope, "Search all records").click();
+    await scope.getByText("All workspace records").waitFor();
+    await button(failure, "Retry").click();
+    await page.getByText("What were these payments for?", { exact: true }).waitFor();
+    await page.getByTestId("question-progress").waitFor({ state: "hidden" });
+    assert.deepEqual(sent[5], selectedFollowUp);
+    await scope.getByText("All workspace records").waitFor();
+    await input.fill("Did Appa receive a dividend?");
+    await button(composer, "Send question").click();
+    await page.getByText("No dividends found in the available records.", { exact: true }).waitFor();
+    await failure.waitFor({ state: "hidden" });
+    assert.deepEqual(sent[6].selectedIds, []);
+    assert.equal(sent[6].chatId, sent[2].chatId);
+    assert.notEqual(sent[6].requestId, sent[4].requestId);
     assert.deepEqual(errors, []);
   } finally {
     releaseFollowUp();
@@ -136,7 +183,7 @@ async function run() {
   try {
     for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
       await check(browser, viewport);
-      console.log(`PASS ${viewport.width}px — fresh scope, deliberate selections, exact retry, coverage and disabled composer.`);
+      console.log(`PASS ${viewport.width}px — scoped follow-ups, explicit widening, draft isolation, pinned composer and retry.`);
     }
   } finally {
     await browser.close();

@@ -40,6 +40,7 @@ from .finance import (
     DEMO_RECEIPTS,
     add_demo_receipt,
     build_answer,
+    case_for_selection,
     demo_file,
     mask,
     next_to_check,
@@ -661,7 +662,9 @@ def ask(request, body):
     # With a key the model answers everything. Applying a family category is an app command.
     use_model = bool(config) and not re.search(CATEGORY_COMMAND, question, re.IGNORECASE)
     revision = case.get("_evidenceRevision", 0)
-    records = {**case, "answers": chat_history(answers, chat)}
+    records = case_for_selection({**case, "answers": chat_history(answers, chat)}, selected)
+    if focus["document"] and not any(d["id"] == focus["document"] for d in records["documents"]):
+        focus["document"] = None
     answer = None
     searched_documents = set()
 
@@ -676,6 +679,9 @@ def ask(request, body):
             return current_case.get("_evidenceRevision", 0) == revision
 
     def find_passages(query, document_id, offset):
+        # A statement page can contain several payments. Use structured evidence for selected turns.
+        if selected:
+            return [], False
         builtin = [d["id"] for d in case["documents"] if d["id"] in PACKAGED_DOCUMENTS]
         units = matching_units(packaged_units(builtin), query, document_id)
         page = units[offset : offset + PAGE_SIZE]
@@ -771,8 +777,9 @@ def ask(request, body):
             answer["answerMode"] = "local"
         answer["focusedDocument"] = focus["document"]
         answer.update(selectedIds=selected, _revision=current_revision)
+        answer["scope"] = "selection" if selected else "workspace"
         answer["chatId"] = chat or answer["id"]
-        coverage = answer_coverage(case, answer)
+        coverage = answer_coverage(case_for_selection(case, selected), answer)
         if coverage:
             answer["coverage"] = coverage
         done = connection.execute(

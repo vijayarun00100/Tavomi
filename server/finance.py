@@ -129,6 +129,46 @@ def compatible_identity(row, item):
     )
 
 
+def case_for_selection(case, selected):
+    """Keep selected ledger rows and the structured evidence tied to those rows."""
+    if not selected or case.get("_selectionScoped"):
+        return case
+    chosen = set(selected)
+    rows = [row for row in case.get("transactions", []) if row["id"] in chosen]
+    documents = {doc["id"]: doc for doc in case.get("documents", [])}
+    source_ids, receipt_lines = set(), set()
+    for row in rows:
+        source_ids.add(row.get("documentId"))
+        for source in row.get("evidence", []):
+            doc_id = source["documentId"]
+            source_ids.add(doc_id)
+            for line in documents.get(doc_id, {}).get("lines", []):
+                if (
+                    line.get("locator") == source.get("locator")
+                    and line["amountPaise"] == row["amountPaise"]
+                    and strong_ref(line) & strong_ref(row)
+                    and (not line.get("date") or line["date"] == row["date"])
+                    and compatible_identity(row, line)
+                ):
+                    receipt_lines.add(id(line))
+        candidates = [documents[source["documentId"]] for source in row.get("nearMisses", [])
+                      if source["documentId"] in documents]
+        for doc, line in near_misses(row, candidates):
+            source_ids.add(doc["id"])
+            receipt_lines.add(id(line))
+    return {
+        **case,
+        "_selectionScoped": True,
+        "transactions": rows,
+        "documents": [
+            {**doc, "_selectionScoped": True,
+             "lines": [line for line in doc.get("lines", []) if id(line) in receipt_lines]}
+            for doc in documents.values() if doc["id"] in source_ids
+        ],
+        "answers": [a for a in case.get("answers", []) if set(a.get("selectedIds") or ()) == chosen],
+    }
+
+
 def reconcile(state):
     documents = state.get("documents", [])
     txs = state.get("transactions", [])
@@ -817,15 +857,21 @@ def document_finding(doc, rows, lang):
         names = list(dict.fromkeys(mask(t["name"]) for t in own))
         listed = ", ".join(names[:4]) + (" …" if len(names) > 4 else "")
         count = entry_count(lang, len(own))
+        scoped = doc.get("_selectionScoped")
+        description = local_text(
+            lang, f"Selected entries in the statement, {first} – {last}.",
+            f"அறிக்கையில் தேர்ந்தெடுத்த பதிவுகள், {first} – {last}.",
+            f"स्टेटमेंट की चुनी हुई प्रविष्टियाँ, {first} – {last}।",
+        ) if scoped else local_text(lang, f"Statement with {count}, {first} – {last}.", f"{count} உள்ள அறிக்கை, {first} – {last}.", f"स्टेटमेंट: {count}, {first} – {last}।")
         text = " ".join(
             [
-                local_text(lang, f"Statement with {count}, {first} – {last}.", f"{count} உள்ள அறிக்கை, {first} – {last}.", f"स्टेटमेंट: {count}, {first} – {last}।"),
+                description,
                 money_flow(lang, own),
                 local_text(lang, f"Names: {listed}.", f"பெயர்கள்: {listed}.", f"नाम: {listed}।"),
             ]
         )
         spoken = " ".join(filter(None, (
-            local_text(
+            description if scoped else local_text(
                 lang,
                 f"This statement has {count}. It covers {first} to {last}.",
                 f"இந்த அறிக்கையில் {count} உள்ளன. இது {first} முதல் {last} வரையிலான பதிவு.",
@@ -857,7 +903,7 @@ def document_finding(doc, rows, lang):
             "இந்தக் கோப்பிலிருந்து பரிவர்த்தனைகளைப் பிரிக்க முடியவில்லை. மூலக் கோப்பைத் திறந்து பாருங்கள்.",
             "इस फ़ाइल से भुगतान अलग नहीं हो सके। मूल फ़ाइल खोलकर देखें।",
         )
-        if doc.get("preview"):
+        if doc.get("preview") and not doc.get("_selectionScoped"):
             text += f" “{mask(doc['preview'])[:200]}”"
     name = mask(doc.get("name", "Source record"))
     return finding(
@@ -939,6 +985,7 @@ def direct_findings(state, q, lang, focused=None):
 
 
 def build_answer(state, question, language="en", selected_ids=None, use_model=True, focused=None):
+    state = case_for_selection(state, selected_ids)
     q = mask(question).strip()[:2000]
     lang = language if language in ("en", "ta", "hi") else "en"
     all_rows = state.get("transactions", [])
@@ -948,7 +995,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     )
     previous = [s for s in last.get("sections", []) if s.get("topic") in TOPICS]
     topics = ordered_topics(q)
-    direct = None if selected_ids or re.search(CATEGORY_COMMAND, q, re.IGNORECASE) else direct_findings(state, q, lang, focused)
+    direct = None if re.search(CATEGORY_COMMAND, q, re.IGNORECASE) else direct_findings(state, q, lang, focused)
     if direct:
         return new_answer(q, lang, spoken_summary(s["text"] for s in direct), direct)
     if (
@@ -1196,7 +1243,7 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
         if key == "stocks" and any("dividend" in l for l in labels):
             text += " " + dividend_note(lang)
         notes = []
-        if not selected_ids and not asks_combined and 1 <= len(matches) <= NOTED_ROWS:
+        if not asks_combined and 1 <= len(matches) <= NOTED_ROWS:
             notes = [row_purpose(t, lang) for t in matches]
         if key == "recurring":
             notes += recipient_summary(matches, lang)

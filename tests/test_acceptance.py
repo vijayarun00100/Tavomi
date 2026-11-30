@@ -304,6 +304,49 @@ class AcceptanceTest(unittest.TestCase):
             with patch("server.evidence_agent.request_topic_text", return_value=agent_step("answer", ids=["p1"])):
                 self.assertEqual(len(self.ok(send())["answers"]), 1)
 
+    def test_selected_agent_checks_only_the_selected_rows_until_scope_widens(self):
+        rows = self.state()["transactions"]
+        payment = next(row for row in rows if row["date"] == "2026-07-05")
+        dividend = next(row for row in rows if "DEMO INDUSTRIES" in row["name"])
+        chat_id = "selection-test"
+
+        def model(_config, _instructions, raw, _schema, **_kwargs):
+            state = json.loads(raw)
+            history = state["history"]
+            if state["scope"] == "workspace":
+                return agent_step("answer", ids=["f1"]) if history else agent_step("total", query="DEMO INDUSTRIES")
+            if not history:
+                self.assertEqual(len(state["documents"]), 1)
+                self.assertEqual(len(state["focus"]), 1)
+                return agent_step("search", query="DEMO INDUSTRIES")
+            if len(history) == 1:
+                self.assertEqual(history[-1]["result"]["payments"], [])
+                self.assertEqual(history[-1]["result"]["passages"], [])
+                return agent_step("read", ids=[state["documents"][0]["id"]])
+            if len(history) == 2:
+                findings = history[-1]["result"]
+                self.assertEqual(len(findings), 1)
+                self.assertIn("Selected entries", findings[0]["text"])
+                self.assertNotIn("DEMO INDUSTRIES", findings[0]["text"])
+                return agent_step("total")
+            return agent_step("answer", ids=["f2"])
+
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}),
+            patch("server.evidence_agent.request_topic_text", side_effect=model),
+        ):
+            for question in ("How much did I pay?", "What about the dividend?"):
+                answer = self.ask(question, selectedIds=[payment["id"]], chatId=chat_id)
+                self.assertEqual(answer["scope"], "selection")
+                self.assertEqual(answer["sections"][0]["transactionIds"], [payment["id"]])
+                self.assertEqual(answer["sections"][0]["debitPaise"], 200000)
+                self.assertEqual(answer["sections"][0]["creditPaise"], 0)
+            wide = self.ask("What dividends are in the workspace?", selectedIds=[], chatId=chat_id)
+            self.assertEqual(wide["scope"], "workspace")
+            self.assertEqual(wide["chatId"], chat_id)
+            self.assertEqual(wide["sections"][0]["transactionIds"], [dividend["id"]])
+            self.assertEqual(wide["sections"][0]["creditPaise"], 86000)
+
     def test_model_answers_from_prepared_findings_and_they_follow_new_evidence(self):
         with (
             patch.dict(

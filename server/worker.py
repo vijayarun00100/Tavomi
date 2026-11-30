@@ -9,7 +9,7 @@ from threading import Event, Thread
 from . import db
 from .evidence import answer_coverage, replace_units
 from .evidence_agent import refresh_agent_answer
-from .finance import NOTED_ROWS, build_answer, change_note, mask, read_upload, reconcile
+from .finance import NOTED_ROWS, build_answer, case_for_selection, change_note, mask, read_upload, reconcile
 from .ingest import recognize
 from .services import ai_config, read_hosted_image
 
@@ -62,8 +62,9 @@ def current_answers(connection, user_id, case_id, case):
     prior = []
     for old in answers:
         if old.get("_revision", 0) != revision:
+            scoped_case = case_for_selection(case, old.get("selectedIds"))
             if old.get("answerMode") == "agent":
-                new = refresh_agent_answer(old, case)
+                new = refresh_agent_answer(old, scoped_case)
                 if new is None:
                     old["needsReview"] = True
                     old["_revision"] = revision
@@ -102,7 +103,8 @@ def current_answers(connection, user_id, case_id, case):
             old["sections"] = new["sections"]
             old["_revision"] = revision
             old.pop("_searchedDocuments", None)
-            coverage = answer_coverage(case, old)
+            old["scope"] = "selection" if old.get("selectedIds") else "workspace"
+            coverage = answer_coverage(scoped_case, old)
             if coverage:
                 old["coverage"] = coverage
             else:

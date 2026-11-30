@@ -242,14 +242,18 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
         paddingTop: 23,
       }}
     >
-      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={{ flex: 1, marginHorizontal: -5 }}
+        contentContainerStyle={{ paddingHorizontal: 5, paddingBottom: 5 }}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={{ paddingLeft: 11, marginBottom: 30 }}>
           <Brand />
         </View>
         <View style={{ paddingHorizontal: 11, marginBottom: 11 }}>
           <Kicker>WORKSPACE</Kicker>
         </View>
-        <View style={{ gap: 3 }}>
+        <View style={{ gap: 6 }}>
           {primary.map(([n, i]) => (
             <NavItem
               key={n}
@@ -287,6 +291,7 @@ function Sidebar({ screen, go, tour, isDemo, more }) {
           borderTopColor: C.line,
           paddingTop: 12,
           marginTop: 16,
+          gap: 6,
         }}
       >
         <NavItem

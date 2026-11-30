@@ -15,15 +15,15 @@ To start again at any point, go to **Case settings → Reset sample**.
 
 **1. See what needs attention.** The overview's **Payment to check** card shows ₹2,000 to Malligai Jewellers on 5 July 2026.
 
-**2. Ask about it.** Choose **Speak** and say “Which payment needs a receipt?”, check the words, then **Send**. You can also type it, or choose **Needs a receipt**. The answer names the July payment and says what kind of receipt to look for.
+**2. Ask about it.** Choose **Speak** and say “Which payment needs a receipt?” Select the check mark to stop the microphone, review or correct the transcript, then press **Send**. You can also type the question or choose **Needs a receipt**. The answer names the July payment and says what kind of receipt to look for.
 
 **3. Open the evidence.** Choose **View 1 matching transaction** and select the payment. Under **Source records**, open the bank statement. The cited row is marked.
 
-**4. Add a receipt that doesn't match.** Go to **Documents → Add receipt with another reference**. Then open the 5 July payment in **Transactions** and select **Reference differs**. The amount is the same, but the reference isn't, so the payment stays unconfirmed.
+**4. Add a receipt that doesn't match.** Go to **Documents → Add receipt with another reference**. In **Transactions**, find the 5 July payment under **Transaction activity**. Open it and select **Reference differs**. The differing reference leaves the payment unconfirmed even though the amounts match.
 
 **5. Add the receipt that does.** In **Chats**, open the chat for that question. Choose **Add July demo receipt**.
 
-**6. See the answer change.** Open the chat once more. The answer is marked **Updated with new evidence**: July was a repair, not a scheme instalment. **View payment** shows both the statement row and the repair receipt. The answer then moves on to the next open payment, ₹750 to R. Kumar.
+**6. See the answer change.** Open the chat once more. The answer is marked **Updated with new evidence** and explains that the July payment was for a repair. Choose **Read aloud** to hear what changed. **View payment** shows both the statement row and the repair receipt. The answer then moves on to the next open payment, ₹750 to R. Kumar.
 
 ## Keep asking
 
@@ -31,7 +31,7 @@ Follow-up questions typed under an answer stay in that chat. **New chat** starts
 
 | Ask or choose | What you get |
 | --- | --- |
-| “Show the July repair receipt” | The receipt opens at the cited line. |
+| “Show the July repair receipt” | Select the receipt citation in the answer to open the original at the cited line. |
 | “Did Appa pay the gold scheme in July?” | The July payment is documented as a repair, not an instalment. |
 | **Jeweller payments** | ₹6,000 in total: ₹4,000 in instalments and ₹2,000 for the repair, with a chart. |
 | **Whom to contact** | The jeweller or scheme administrator, and what to take. |
@@ -73,7 +73,7 @@ Then ask “Appa account-la insurance payment irukka?”. All three payments are
 
 - With a Wispr Flow key, Tavomi records and transcribes in the app. Without one, Chrome and Edge use the browser's speech recognition, which sends the audio to the browser's speech service and needs an internet connection.
 - In other browsers, type your question or use an installed Wispr Flow app.
-- **Read aloud** uses the voices installed on your device, so a language may be unavailable.
+- **Read aloud** uses the configured speech service when available. Tavomi falls back to device voices when the service is unavailable. Languages available on your device vary.
 - With a Gloo or Groq key, the model answers every question: it picks from Tavomi's findings and tools, and can quote a document. Without a key, Tavomi's own rules answer. Amounts, dates and source links always come from the records.
 - With a Gloo vision model, uploaded photos and scans are read by it. Without one, they are read on the server.
 

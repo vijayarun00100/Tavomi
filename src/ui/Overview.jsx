@@ -117,6 +117,9 @@ function QuestionEditor({
   const [height, setHeight] = useState(44);
   const [focused, setFocused] = useState(false);
   useLayoutEffect(() => {
+    if (disabled) input.current?.blur();
+  }, [disabled, input]);
+  useLayoutEffect(() => {
     const node = input.current;
     if (Platform.OS !== "web" || !node?.style) return;
     node.style.height = "auto";
@@ -128,8 +131,10 @@ function QuestionEditor({
       <TextInput
         ref={input}
         accessibilityLabel="Your question or editable voice transcript"
+        accessibilityState={{ disabled }}
         multiline
         editable={!disabled}
+        {...(Platform.OS === "web" && disabled ? { "aria-disabled": true, tabIndex: -1 } : {})}
         numberOfLines={1}
         value={question}
         onChangeText={setQuestion}
@@ -168,8 +173,11 @@ function QuestionEditor({
           fontSize: 16,
           lineHeight: 24,
           textAlignVertical: "top",
-          color: C.ink,
-          ...(Platform.OS === "web" ? { outlineStyle: "none" } : {}),
+          color: disabled ? C.muted : C.ink,
+          ...(Platform.OS === "web" ? {
+            outlineStyle: "none",
+            ...(disabled ? { caretColor: "transparent", pointerEvents: "none" } : {}),
+          } : {}),
         }}
       />
   );
@@ -197,12 +205,16 @@ function QuestionEditor({
   );
   return (
     <View style={[
-      { borderWidth: 1, borderColor: focused ? C.accent : "#cbcfe7", borderRadius: 15, backgroundColor: "white" },
+      {
+        borderWidth: 1,
+        borderColor: disabled ? C.line : focused ? C.accent : (toolbar ? "#cbcfe7" : "#cbc8de"),
+        borderRadius: 15,
+        backgroundColor: disabled ? "#eef1f6" : C.white,
+      },
       toolbar
         ? { paddingHorizontal: wide ? 15 : 10, paddingTop: 8, paddingBottom: 10, gap: 4,
             boxShadow: "0 3px 9px rgba(36, 42, 87, 0.06)" }
-        : { ...row, alignItems: "flex-end", gap: 8, padding: 6, borderRadius: 14,
-            borderColor: focused ? C.accent : "#cbc8de" },
+        : { ...row, alignItems: "flex-end", gap: 8, padding: 6, borderRadius: 14 },
     ]}>
       {field}
       {toolbar ? <View style={{ ...row, gap: 4 }}>

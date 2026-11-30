@@ -64,7 +64,7 @@ python3 -m venv .venv
 .venv/bin/uvicorn server.app:app --host 127.0.0.1 --port 8765
 ```
 
-Run `npm ci` and `npm run dev` in a second terminal. Vite proxies API traffic to port 8765. Docker includes Tesseract English, Hindi and Tamil data for OCR, and antiword for legacy Word files. The worker extracts CSV, XLS/XLSX, DOC/DOCX, text PDFs, scans and receipt photos. Documents with ambiguous amounts, dates or unsupported layouts stay visible for review.
+Run `npm ci` and `npm run dev` in a second terminal. Vite proxies API traffic to port 8765. Docker includes local OCR for English, Hindi and Tamil. Tavomi can index statements, text and scanned PDFs, common spreadsheet and office formats, photos and supported members of ZIP uploads. Ambiguous amounts, dates and unsupported layouts stay visible for review. Locked PDFs can be unlocked into a separate local copy without storing the password.
 
 ## Workspaces and documents
 
@@ -86,11 +86,13 @@ Use **Switch workspace** in the case header or the mobile More menu to return to
 | `TAVOMI_RECORDINGS_MANIFEST` | Permissioned clinician recordings. With Compose, place the file at `private/resources/recordings.json`. Each entry needs `name`, `clinician`, `language` (en, ta or hi), `seconds`, an HTTPS audio `url`, `transcript` and a `permission` record. Obtain permission for the specific audio. The player shows availability per language. |
 | `TAVOMI_DIRECTORY` | Optional sourced bank/merchant payment identifiers. With Compose, use `private/resources/directory.json`. An entry includes `identifier`, `name`, `source` (official HTTPS URL) and `reviewed` (ISO date). A verified account requires `verified: true`, a current `validUntil` date and a source that explicitly ties the exact identifier to its holder. |
  
-Tavomi indexes readable uploads for source-backed questions. With a Gloo vision model, uploaded photos and scanned pages are sent to it as they are, so add only files you are authorised to share with the provider. Otherwise they are read on the server. Answers and visit notes link back to the original statement row, receipt or document passage. A public guest session is limited to 40 model questions a day, and all guests together to 500.
+Tavomi indexes readable uploads for source-backed questions. Identity documents never leave the server. With `TAVOMI_HOSTED_VISION=1` and an AI key, an AI service also reads photos and scans, with local text recognition as the check. Each workspace owner can switch this off in **Case guide → Family access**, and guests use it only for uploads marked fictional. It is off by default. Workspace owners can also opt into analysis of selected redacted excerpts from the same place. Answers and visit notes link back to the original statement row, receipt or document passage.
+
+With a configured answer provider (`TAVOMI_AGENT_RUNS=1`, the default) questions run in the worker. Chats show progress, Stop, Retry and any requested clarification or approval. The default synchronous and no-key entry points remain available. `TAVOMI_LOG_LEVEL=DEBUG` also logs the commands the AI runs. See [How Tavomi works](docs/how-tavomi-works.md) for the question flow, the AI's terminal, document reading, answer checks and worked examples.
 
 Keep keys in environment configuration and private material in the ignored private folder. For a hosted deployment use HTTPS, managed secrets, private backed-up volumes and a separate database password. The default Compose port binds to loopback. Do not publish uploaded files, demo session tokens, signing credentials or native signing keys.
 
-Spoken answers use the device’s text-to-speech voice.
+Spoken answers use the configured speech service. Without one, or if it fails, the browser’s own voice reads them.
 
 Copy `.env.example` to `.env` to configure a provider, then run `docker compose up -d` to apply the settings. With a key, Tavomi sends the masked question and the masked findings and excerpts needed to answer it, including payee and file names. Evidence, amounts and badges come from the case records.
 
@@ -102,7 +104,7 @@ When a CSV or Excel statement has an explicit opening balance, closing balance a
 - `ios/` and `android/` contain the native projects.
 - `server/` contains the protected API, ingestion worker, evidence engine, family case storage and provider adapters.
 - `shared/` contains the support directory used when the language model is unavailable.
-- [Product brief](docs/product-brief.md) and [architecture](docs/architecture.md) describe the family flow and implementation decisions.
+- [Product brief](docs/product-brief.md) and [architecture](docs/architecture.md) describe the family flow and implementation decisions. [How Tavomi works](docs/how-tavomi-works.md) explains the whole system with diagrams.
 - [Acceptance tests](tests/README.md) cover the fictional case, document imports and account isolation. Use `npm run build` to build the browser bundle.
 - The [phone overview](docs/screenshots/phone.png) shows a new family workspace. The [desktop overview](docs/screenshots/desktop.png) shows fictional statements, payments and receipts. The [guided tour](docs/screenshots/case-tour.png) highlights the document upload control.
 - The [Tavomi app icon](brand/tavomi-icon.png) pairs a white T and a dot on violet. The [vector master](brand/tavomi-icon.svg) defines the mark for the app header, launcher and browser tab.

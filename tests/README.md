@@ -60,3 +60,11 @@ Run `node tests/question-reliability-browser.cjs http://127.0.0.1:8765` to check
 ## Account avatar in Chromium
 
 Run `node tests/avatar-browser.cjs http://127.0.0.1:5173` with the local preview and API running. A simulated signed-in account keeps the same name while its photo URL changes. The test checks image replacement and initials for a missing or failed photo. It reopens the fictional family workspace and verifies that cancelling a refresh leaves it alone, a rejected Google account can retry, and a successful refresh preserves the open Settings draft and current session. It also checks that guests see initials and cannot start a Google photo refresh. Chromium simulates Google’s credential callback, the refresh API response, and profile images.
+
+## Statements, the AI's terminal and checked answers
+
+`tests/test_statement_reading.py` covers newest-first statements, day-first dates, spreadsheet floats, `Dr` balances, merged two-row headings, Tamil headings, receipts that only say `INR` and `Ref`, and crisis phrases in three languages with harmless near-misses. `tests/test_terminal.py` covers the lock on `sql`, scope, masking, `cite` arithmetic, pipes and errors. `tests/test_answer_blocks.py` covers each rejection rule, the rewrite loop and the fallback to Tavomi's own sentences.
+
+## Large messy sample
+
+`python samples/complex/generate.py` writes about eighty fictional documents (CSV, merged-cell spreadsheets, a multi-page PDF statement, simulated photocopies and photographs, image-only PDFs, Word files and identity cards) and `expected.json` with the totals a reader should find. It needs ReportLab, Pillow, openpyxl and python-docx. Upload the folder to a non-guest workspace to try it.

@@ -10,8 +10,8 @@ from . import db
 from .evidence import answer_coverage, replace_units
 from .evidence_agent import refresh_agent_answer
 from .finance import NOTED_ROWS, build_answer, case_for_selection, change_note, mask, read_upload, reconcile
-from .ingest import recognize
-from .services import ai_config, read_hosted_image
+from .ingest import infer, recognize
+from .services import ai_config, identity_document, read_hosted_image
 
 log = logging.getLogger(__name__)
 # Saved answers are revised when next viewed, so a case remembers recent changes.
@@ -196,17 +196,18 @@ def extraction_lease(file_id, claim):
         thread.join(timeout=2)
 
 
-def image_reader(methods, index_only):
-    """With a vision model the image is read by it. Local OCR covers everything else."""
+def image_reader(methods, index_only, allow_vision=False):
+    """Local OCR first. When the workspace allows it, the AI reads the picture too, unless the page is an identity document."""
     config = ai_config()
     started = time.monotonic()
 
     def read(image, locator):
         text = None
-        if config and not index_only and time.monotonic() - started < 240:
+        local = recognize(image)
+        if config and allow_vision and not index_only and local.strip() and not identity_document(local) and time.monotonic() - started < 240:
             text = read_hosted_image(config, image)
         methods[locator] = "local" if text is None else "vision"
-        return recognize(image) if text is None else text
+        return local if text is None else text
 
     return read
 
@@ -235,22 +236,36 @@ def process_one():
         file_id, case_id = str(row["file_id"]), str(row["case_id"])
         if db.DSN:
             connection.execute("SELECT set_config('tavomi.job_claim',?,true)", (claim,))
-        index_only = connection.execute(
-            "SELECT index_only FROM jobs WHERE file_id=?", (file_id,)
-        ).fetchone()["index_only"]
+        job = connection.execute("SELECT index_only,allow_vision FROM jobs WHERE file_id=?", (file_id,)).fetchone()
+        index_only = job["index_only"]
     units = []
     image_methods = {}
     try:
         if row["attempts"] >= 3:
             raise ValueError("Import exhausted retries")
         with extraction_lease(file_id, claim):
+            with db.transaction() as connection:
+                if db.DSN:
+                    connection.execute("SELECT set_config('tavomi.job_claim',?,true)", (claim,))
+                source_case, _ = db.read_case(connection,case_id)
+            propose = None
+            if source_case.get("hostedAnalysis") and not index_only:
+                from .understand import propose_columns
+
+                propose = propose_columns
             doc, transactions = read_upload(
                 db.file_path(row["storage_key"]),
                 row["name"],
                 file_id,
                 index=units,
-                read_image=image_reader(image_methods, index_only),
+                read_image=image_reader(image_methods, index_only, job["allow_vision"] and not identity_document(row["name"])),
+                case_id=case_id,
+                propose_columns=propose,
             )
+            if units and not doc.get("localOnly") and source_case.get("hostedAnalysis"):
+                from .understand import analyse
+
+                doc.setdefault("typedRecords", []).extend(analyse(units))
         doc["_imageMethods"] = image_methods
         doc["id"] = file_id
         terminal = "done"
@@ -269,6 +284,15 @@ def process_one():
             "_imageMethods": {},
             "detail": "The original is available. Check its format or upload a clearer copy.",
         }
+        if row["name"].lower().endswith(".pdf"):
+            try:
+                from pypdf import PdfReader
+
+                with db.file_path(row["storage_key"]).open("rb") as original:
+                    if PdfReader(original).is_encrypted:
+                        doc.update(locked=True, detail="This PDF requires a password. Add an unlocked copy for local processing.")
+            except Exception:
+                pass
         units, transactions, terminal = [], [], "review"
     with db.transaction(True) as connection:
         if db.DSN:
@@ -286,7 +310,7 @@ def process_one():
         if index_only:
             doc = {
                 key: doc[key]
-                for key in ("searchCoverage", "unreadableLocations", "_imageMethods")
+                for key in ("searchCoverage", "unreadableLocations", "_imageMethods", "localOnly", "typedRecords")
                 if key in doc
             }
         case["documents"] = [
@@ -294,7 +318,7 @@ def process_one():
                 (
                     {**item, **doc}
                     if index_only
-                    else {**doc, "folderId": item.get("folderId")}
+                    else {**doc, "folderId": item.get("folderId"), "replacesDocumentId": item.get("replacesDocumentId")}
                 )
                 if item["id"] == file_id
                 else item
@@ -302,11 +326,22 @@ def process_one():
             for item in case["documents"]
         ]
         if index_only:
-            case["_evidenceRevision"] = case.get("_evidenceRevision", 0) + 1
+            ledger_changed = False
+            for row in case["transactions"]:
+                if row["documentId"] != file_id or row.get("baseCategory",row["category"]) != "unknown" or row.get("familyCategory"):
+                    continue
+                inferred = infer(row["name"] + " " + row.get("description", ""))
+                if inferred != "unknown":
+                    row["baseCategory"] = inferred
+                    ledger_changed = True
+            if ledger_changed:
+                evidence_changed(case)
+            else:
+                case["_evidenceRevision"] = case.get("_evidenceRevision", 0) + 1
         else:
             case["transactions"].extend(transactions)
             evidence_changed(case)
-        db.save_case(connection, case_id, case, ledger=not index_only)
+        db.save_case(connection, case_id, case, ledger=not index_only or ledger_changed)
         updated = connection.execute(
             "UPDATE jobs SET status=?,lease=0 WHERE file_id=? AND claim=? AND status='processing'",
             (terminal, file_id, claim),

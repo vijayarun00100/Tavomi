@@ -276,3 +276,16 @@ GRANT INSERT ON invites,jobs TO tavomi_api;
 GRANT SELECT,INSERT,UPDATE ON history TO tavomi_api;
 REVOKE UPDATE ON jobs FROM tavomi_worker;
 GRANT SELECT,UPDATE(status,lease) ON jobs TO tavomi_worker;
+
+CREATE OR REPLACE FUNCTION tavomi_reindex_records() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE count_rows integer;
+BEGIN
+    UPDATE jobs j SET index_only=1,status='queued',lease=0,claim='',attempts=0,allow_vision=0
+    WHERE j.file_id IN (SELECT f.id FROM files f JOIN tavomi_actor() a ON a.case_id=f.case_id
+                         WHERE a.role='owner' AND a.demo=0) AND j.status IN ('done','review');
+    GET DIAGNOSTICS count_rows=ROW_COUNT;
+    RETURN count_rows;
+END $$;
+REVOKE ALL ON FUNCTION tavomi_reindex_records() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tavomi_reindex_records() TO tavomi_api;

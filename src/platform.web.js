@@ -200,8 +200,9 @@ export async function pickDocument() {
   return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.pdf,.csv,.xls,.xlsx,.xlsm,.doc,.docx,.txt,.png,.jpg,.jpeg,.webp,.tif,.tiff';
-    input.onchange = () => resolve(input.files?.[0] || null);
+    input.accept = '.pdf,.csv,.tsv,.xls,.xlsx,.xlsm,.ods,.doc,.docx,.odt,.pptx,.zip,.txt,.md,.json,.xml,.ofx,.eml,.html,.rtf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.heic,.heif';
+    input.multiple = true;
+    input.onchange = () => resolve(Array.from(input.files || []));
     input.oncancel = () => resolve(null);
     input.click();
   });

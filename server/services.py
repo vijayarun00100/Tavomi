@@ -38,6 +38,11 @@ def voice_provider():
     return "wispr" if os.getenv("WISPR_API_KEY", "").strip() else None
 
 
+def hosted_vision():
+    """Whether the operator allows photos and scans to be read by the AI service. TAVOMI_HOSTED_DEMO_VISION is the old name."""
+    return (os.getenv("TAVOMI_HOSTED_VISION") or os.getenv("TAVOMI_HOSTED_DEMO_VISION", "0")) == "1"
+
+
 def ai_config():
     return configured_provider(AI_PROVIDERS, "AI_PROVIDER")
 
@@ -66,7 +71,11 @@ class DictationError(RuntimeError):
 
 
 def mask(text):
-    value = PAN.sub("[PAN hidden]", str(text or ""))
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = PAN.sub("[PAN hidden]", value)
+    value = re.sub(r"(?im)^(\s*(?:date of birth|d[.]?o[.]?b[.]?|address|residential address|postal address|father's name)\s*[:=]\s*).+$",
+                   r"\1[personal detail hidden]", value)
+    value = re.sub(r"(?<!\d)\d{4}[ -]\d{4}[ -]\d{4}(?!\d)", "[identity number hidden]", value)
     value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email hidden]", value)
     value = re.sub(
         r"(?<![\w.])(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}(?!\d)", "[phone hidden]", value
@@ -81,6 +90,13 @@ def mask(text):
 
 def is_urgent(text):
     return contains_support_phrase(text, ("urgent",))
+
+
+def identity_document(text):
+    value = str(text or "")
+    return bool(re.search(r"\b(?:pan[ _-]?card|permanent account number card|aadhaar(?: card)?|uidai|"
+                          r"voter identity card|driving licence|passport number)\b|आधार कार्ड|ஆதார் அட்டை|स्थायी लेखा संख्या", value, re.I)
+                or PAN.search(value) and re.search(r"permanent account number|date of birth|father.s name",value,re.I))
 
 
 def contains_support_phrase(text, groups):

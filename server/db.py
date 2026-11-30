@@ -183,6 +183,11 @@ def migrate():
                               SELECT digest,user_id,case_id,expires,archive_verified FROM sessions_with_case""")
                 db.execute("DROP TABLE sessions_with_case")
             db.execute("INSERT INTO tavomi_schema(version) VALUES(7)")
+        # Additive only, so the previous build still accepts schema version 7 and can be rolled back to.
+        if DSN:
+            db.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS allow_vision INTEGER NOT NULL DEFAULT 0")
+        elif not any(column["name"] == "allow_vision" for column in db.execute("PRAGMA table_info(jobs)")):
+            db.execute("ALTER TABLE jobs ADD COLUMN allow_vision INTEGER NOT NULL DEFAULT 0")
         if not DSN:
             for event in ("INSERT", "UPDATE"):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS family_member_{event}

@@ -188,7 +188,7 @@ export function useTavomi() {
     try {const data=await request('state',key,undefined,false,activeCase.current);if(alive.current && token.current===key && updates.current===version)setState(data);return data;}
     catch(e){handleError(e,key);return null;}
   },[boot,handleError]);
-  const processing=state?.documents?.some(d=>['queued','processing','pending'].includes(d.status));
+  const processing=state?.documents?.some(d=>d.searchCoverage==='pending' || ['queued','processing','pending'].includes(d.status));
   useEffect(()=>{if(!processing)return;const timer=setInterval(refresh,1400);return()=>clearInterval(timer);},[processing,refresh]);
   const run=useCallback((work, reportFailure=true)=>{
     setPending(v=>v+1);setError('');
@@ -245,14 +245,27 @@ export function useTavomi() {
       if (alive.current && type === 'ask') setQuestionProgress(null);
     }
   }, type!=='ask'),[apply,run]);
-  const upload=useCallback((fictional=false, folderId=null)=>run(async key=>{
-    const file=await device.pickDocument();
-    if(!file)return null;
-    const form=new FormData();
-    if(fictional)form.append('fictional','true');
-    if(folderId)form.append('folderId',folderId);
-    form.append('file',file);
-    return apply(await request('upload',key,form,true,activeCase.current));
+  const upload=useCallback((fictional=false, folderId=null, replaces=null)=>run(async key=>{
+    const files=await device.pickDocument();
+    if(!files?.length)return null;
+    let latest = null;
+    const failed = [];
+    for (const file of files) {
+      const form = new FormData();
+      if (fictional) form.append('fictional','true');
+      if (folderId) form.append('folderId',folderId);
+      if (replaces) form.append('replacesDocumentId',replaces);
+      form.append('file',file);
+      try {
+        latest = apply(await request('upload',key,form,true,activeCase.current));
+        failed.push(...(latest.uploadIssues || []));
+      } catch (error) {
+        if (error.expiredSession || error.status === 409) throw error;
+        failed.push(`${file.name || 'File'}: ${error.message}`);
+      }
+    }
+    if (failed.length) throw new Error(failed.join('\n'));
+    return latest;
   }),[apply,run]);
   const photoAttempt = useRef(null);
   const updateGooglePhoto = useCallback(async (key, userId, idToken) => {

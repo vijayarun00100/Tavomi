@@ -1214,10 +1214,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       body = <TransactionDetail t={t} state={state} onFile={findFile} />;
     }
     if (modal.type === "file" && d) {
+      const matchesSource = source => source.documentId === d.id &&
+        (!location || !modal.locator || source.locator === modal.locator);
       const records = (state.transactions || []).filter(
-        (x) =>
-          x.documentId === d.id ||
-          x.evidence?.some((e) => e.documentId === d.id),
+        (x) => matchesSource(x) || x.evidence?.some(matchesSource),
       );
       title = d.name;
       body = (

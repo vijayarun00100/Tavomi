@@ -3,11 +3,13 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import mimetypes
 import os
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -16,7 +18,7 @@ import zipfile
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
@@ -52,6 +54,8 @@ from .services import (
     DictationError,
     ai_config,
     features,
+    hosted_vision,
+    identity_document,
     is_support_request,
     speech_config,
     transcribe,
@@ -62,7 +66,10 @@ MEGABYTE = 1024 * 1024
 MAX_FILE = 20_000_000
 EXTENSIONS = {
     ".csv",
+    ".tsv",
     ".xlsx",
+    ".xlsm",
+    ".ods", ".odt", ".pptx",
     ".xls",
     ".docx",
     ".doc",
@@ -72,8 +79,10 @@ EXTENSIONS = {
     ".jpeg",
     ".webp",
     ".txt",
+    ".md", ".json", ".xml", ".ofx", ".eml", ".html", ".rtf",
     ".tif",
     ".tiff",
+    ".heic", ".heif",
 }
 LANGUAGES = {"en", "hi", "ta"}
 PACKAGED_DOCUMENTS = {SAMPLE_STATEMENT, *(ident(item[0]) for item in RECEIPTS)}
@@ -252,6 +261,7 @@ def view(connection, person, case=None):
             "caseId": cid,
             "isDemo": bool(person["demo"]),
             "isSampleCase": sample_case(case),
+            "hostedVision": hosted_vision(),
             "isFamilyArchive": bool(person.get("is_family_archive")),
             "paymentToCheckId": (next_to_check(case["transactions"]) or {}).get("id"),
             "documents": [{"folderId": None, **doc} for doc in case["documents"]],
@@ -911,6 +921,26 @@ def action(request: Request, body: dict):
                 "status": status.lower(),
             }
             case["notes"] = [n for n in case["notes"] if n["id"] != note_id] + [note]
+        elif kind == "hostedAnalysis":
+            require(person["role"] == "owner" and not person["demo"], "The workspace owner manages document analysis.",403)
+            enabled = body.get("enabled")
+            require(type(enabled) is bool, "Choose whether to use hosted document analysis.")
+            case["hostedAnalysis"] = enabled
+        elif kind == "aiReading":
+            require(person["role"] == "owner" and not person["demo"], "The workspace owner manages photo reading.", 403)
+            enabled = body.get("enabled")
+            require(type(enabled) is bool, "Choose whether an AI service may read photos and scans.")
+            case["aiReading"] = enabled
+        elif kind == "reindexRecords":
+            require(person["role"] == "owner" and not person["demo"], "Only the owner can reindex records.",403)
+            if db.DSN:
+                connection.execute("SELECT tavomi_reindex_records()")
+            else:
+                connection.execute("""UPDATE jobs SET index_only=1,status='queued',lease=0,claim='',attempts=0,allow_vision=0
+                    WHERE file_id IN (SELECT id FROM files WHERE case_id=?) AND status IN ('done','review')""",(cid,))
+            for doc in case["documents"]:
+                if connection.execute("SELECT 1 FROM files WHERE id=? AND case_id=?", (doc["id"],cid)).fetchone():
+                    doc["searchCoverage"] = "pending"
         elif kind == "deleteNote":
             note_id = field(body, "id", 100)
             case["notes"] = [n for n in case["notes"] if n["id"] != note_id]
@@ -995,17 +1025,16 @@ def checked_format(path, ext):
     with path.open("rb") as f:
         header = f.read(4096)
     valid = False
-    if ext in {".csv", ".txt"}:
+    if ext in {".csv", ".tsv", ".txt", ".md", ".json", ".xml", ".ofx", ".eml", ".html", ".rtf"}:
         valid = b"\0" not in header or header.startswith((b"\xff\xfe", b"\xfe\xff"))
     elif ext in {".doc", ".xls"}:
         valid = header.startswith(bytes.fromhex("D0CF11E0A1B11AE1"))
-    elif ext in {".docx", ".xlsx"}:
+    elif ext in {".docx", ".xlsx", ".xlsm", ".ods", ".odt", ".pptx"}:
         try:
             with zipfile.ZipFile(path) as z:
                 entries = z.infolist()
-                valid = (
-                    "word/document.xml" if ext == ".docx" else "xl/workbook.xml"
-                ) in z.namelist()
+                manifest = {".docx":"word/document.xml", ".ods":"content.xml", ".odt":"content.xml", ".pptx":"ppt/presentation.xml"}
+                valid = manifest.get(ext,"xl/workbook.xml") in z.namelist()
                 valid = (
                     valid
                     and len(entries) <= 6000
@@ -1023,12 +1052,14 @@ def checked_format(path, ext):
         valid = header.startswith((b"II*\x00", b"MM\x00*"))
     elif ext == ".webp":
         valid = header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+    elif ext in {".heic", ".heif"}:
+        valid = header[4:8] == b"ftyp" and header[8:12] in {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"}
     require(
         valid, "The file does not match its extension or is too large to unpack.", 415
     )
 
 
-def store_upload(request, file, fictional=False, destination=None):
+def store_upload(request, file, fictional=False, destination=None, replaces=None):
     with db.transaction() as connection:
         person = session(request, connection)
         expected_case(request, person)
@@ -1072,6 +1103,8 @@ def store_upload(request, file, fictional=False, destination=None):
                     409,
                 )
                 case, _ = db.read_case(connection, cid, lock=True)
+                if replaces:
+                    require(any(doc["id"] == replaces for doc in case["documents"]), "Original document not found.",404)
                 destination = folder_id(case, destination)
                 require(
                     session(request, connection)["case_id"] == cid,
@@ -1120,14 +1153,13 @@ def store_upload(request, file, fictional=False, destination=None):
                     "INSERT INTO files(id,case_id,uploader,name,storage_key,checksum,bytes) VALUES(?,?,?,?,?,?,?)",
                     (document_id, cid, uid, name, key, sha.hexdigest(), size),
                 )
-                connection.execute(
-                    "INSERT INTO jobs(file_id,status) VALUES(?,'queued')",
-                    (document_id,),
-                )
+                connection.execute("INSERT INTO jobs(file_id,status,allow_vision) VALUES(?,'queued',?)",
+                                   (document_id, int(hosted_vision() and (fictional if person["demo"] else case.get("aiReading", True)))))
                 case["documents"].append(
                     {
                         "id": document_id,
                         "name": mask(name),
+                        **({"replacesDocumentId": replaces} if replaces else {}),
                         "kind": "Document",
                         "status": "processing",
                         "folderId": destination,
@@ -1145,20 +1177,85 @@ def store_upload(request, file, fictional=False, destination=None):
                 final.unlink(missing_ok=True)
 
 
+def upload_bundle(request, upload_file, fictional, destination, replaces=None):
+    require(not replaces, "Choose a single replacement file for this document.")
+    accepted, issues = None, []
+    try:
+        with zipfile.ZipFile(upload_file.file) as archive:
+            entries = [item for item in archive.infolist() if not item.is_dir()]
+            require(0 < len(entries) <= 20 and sum(item.file_size for item in entries) <= 40 * MEGABYTE,
+                    "ZIP files may contain up to 20 files and 40 MB when unpacked.",413)
+            for item in entries:
+                target = PurePosixPath(item.filename.replace("\\","/"))
+                mode = item.external_attr >> 16
+                if target.is_absolute() or ".." in target.parts or ":" in item.filename or stat.S_ISLNK(mode) or item.flag_bits & 1:
+                    issues.append(f"{mask(target.name)}: unsafe or locked archive entry.")
+                    continue
+                if target.suffix.lower() not in EXTENSIONS or item.file_size > MAX_FILE:
+                    issues.append(f"{mask(target.name)}: unsupported format or size.")
+                    continue
+                try:
+                    with io.BytesIO(archive.read(item)) as data:
+                        accepted = store_upload(request, UploadFile(data, filename=target.name), fictional, destination)
+                except (zipfile.BadZipFile, RuntimeError):
+                    issues.append(f"{mask(target.name)}: could not read the archive entry.")
+                except HTTPException as error:
+                    if error.status_code in {401,403,409}:
+                        raise
+                    issues.append(f"{mask(target.name)}: {error.detail}")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(415,"Choose a valid ZIP file.") from exc
+    require(accepted is not None, "No usable files in the archive. " + " ".join(issues)[:1000], 422)
+    return {**accepted,"uploadIssues":issues}
+
+
 @app.post("/api/upload")
 async def upload(request: Request):
     with db.transaction() as connection:
         session(request, connection)
-    async with request.form(max_files=1, max_fields=2) as form:
+    async with request.form(max_files=1, max_fields=3) as form:
         file = form.get("file")
         require(isinstance(file, UploadFile), "Choose a document.")
         return await asyncio.to_thread(
-            store_upload,
+            upload_bundle if Path(file.filename or "").suffix.lower() == ".zip" else store_upload,
             request,
             file,
             form.get("fictional") == "true",
             form.get("folderId"),
+            form.get("replacesDocumentId"),
         )
+
+
+@app.post("/api/files/{document_id}/unlock")
+def unlock_pdf(document_id: uuid.UUID, request: Request, body: dict):
+    from pypdf import PdfReader, PdfWriter
+
+    password = body.get("password")
+    require(isinstance(password,str) and 0 < len(password) <= 256, "Enter the PDF password.")
+    with db.transaction() as connection:
+        person = session(request,connection)
+        expected_case(request,person)
+        row = connection.execute("SELECT name,storage_key FROM files WHERE id=? AND case_id=?", (str(document_id),person["case_id"])).fetchone()
+        require(row and Path(row["name"]).suffix.lower() == ".pdf", "PDF not found.",404)
+        path = db.file_path(row["storage_key"])
+    try:
+        with path.open("rb") as raw, tempfile.SpooledTemporaryFile(max_size=MAX_FILE, mode="w+b") as unlocked:
+            original = PdfReader(raw)
+            require(original.is_encrypted,"This PDF does not need unlocking.")
+            require(original.decrypt(password),"The PDF password did not match.",422)
+            require(len(original.pages) <= 60,"Split the unlocked PDF into at most 60 pages per upload.",413)
+            writer = PdfWriter()
+            for page in original.pages:
+                writer.add_page(page)
+            writer.write(unlocked)
+            require(unlocked.tell() <= MAX_FILE,"The unlocked PDF is over 20 MB.",413)
+            unlocked.seek(0)
+            name = Path(row["name"]).stem[:210] + " (unlocked).pdf"
+            return store_upload(request,UploadFile(unlocked,filename=name),bool(person["demo"]),body.get("folderId"),str(document_id))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422,"This PDF could not be unlocked. Check the password or upload an unlocked copy.") from exc
 
 
 @app.get("/api/files/{document_id}")

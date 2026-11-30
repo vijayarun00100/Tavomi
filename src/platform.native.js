@@ -121,8 +121,8 @@ export function stopRecordingPlayback() { playbackEnd?.remove(); playbackEnd = n
 const cancelled = error => isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED;
 export async function pickDocument() {
   try {
-    const [doc] = await pick({allowMultiSelection: false, type: [types.allFiles], mode: 'import'});
-    return {uri: doc.uri, name: doc.name || 'document', type: doc.type || 'application/octet-stream'};
+    const docs = await pick({allowMultiSelection: true, type: [types.allFiles], mode: 'import'});
+    return docs.map(doc => ({uri: doc.uri, name: doc.name || 'document', type: doc.type || 'application/octet-stream'}));
   } catch (error) { if (cancelled(error)) return null; throw error; }
 }
 

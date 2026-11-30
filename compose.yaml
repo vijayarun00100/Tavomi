@@ -11,6 +11,7 @@ x-backend: &backend
     REDIS_URL: redis://redis:6379/0
     TAVOMI_FILES_DIR: /data/uploads
     TAVOMI_INLINE_WORKER: "0"
+    TAVOMI_HOSTED_VISION: ${TAVOMI_HOSTED_VISION:-${TAVOMI_HOSTED_DEMO_VISION:-0}}
     TAVOMI_RECORDINGS_MANIFEST: /resources/recordings.json
     TAVOMI_DIRECTORY: /resources/directory.json
   volumes:

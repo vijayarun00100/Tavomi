@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Image, ScrollView, View } from "react-native";
+import { ActivityIndicator, Image, Platform, ScrollView, View } from "react-native";
 import { Button, C, T, wrap } from "./Design";
 
 const columnsPerView = 6;
@@ -14,28 +14,34 @@ function columnName(index) {
 }
 
 function TablePage({ data, column, setColumn }) {
+  const [viewportWidth, setViewportWidth] = useState(0);
   const total = Math.max(1, ...data.rows.map(row => row.cells.length));
   const start = column * columnsPerView;
   const end = Math.min(total, start + columnsPerView);
   const numbers = Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i);
   const widths = numbers.map(i => Math.min(260, Math.max(96, ...data.rows.map(r => Math.min(36, (r.cells[i] || "").length) * 7 + 20))));
+  const scrollHint = viewportWidth > 0 && 42 + widths.reduce((sum, width) => sum + width, 0) > viewportWidth;
   function cell(value, width, header, key) {
     return <View key={key} style={{ width, paddingHorizontal: 9, paddingVertical: 8, borderRightWidth: 1, borderColor: C.line }}>
       <T selectable size={12} weight={header ? "700" : "400"} color={header ? C.ink : C.text}>{value}</T>
     </View>;
   }
   return <View style={{ gap: 8 }}>
-    <ScrollView horizontal nestedScrollEnabled style={paper} contentContainerStyle={{ flexGrow: 1 }}>
-      <View>
-        <View style={{ flexDirection: "row", backgroundColor: C.pale }}>
-          {cell("#", 42, true, "number")}{numbers.map((i, n) => cell(columnName(i), widths[n], true, i))}
+    {scrollHint && <T size={12} color={C.muted}>Scroll sideways to see more columns.</T>}
+    <View style={paper}>
+      <ScrollView horizontal nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}
+        onLayout={Platform.OS === "web" ? event => setViewportWidth(event.nativeEvent.layout.width) : undefined}>
+        <View>
+          <View style={{ flexDirection: "row", backgroundColor: C.pale }}>
+            {cell("#", 42, true, "number")}{numbers.map((i, n) => cell(columnName(i), widths[n], true, i))}
+          </View>
+          {data.rows.map(({ number, cells }) =>
+            <View key={number} style={{ flexDirection: "row", borderTopWidth: 1, borderColor: C.line, backgroundColor: data.focus === number ? C.lavender : C.white }}>
+              {cell(String(number), 42, true, "number")}{numbers.map((i, n) => cell(cells[i] || "", widths[n], false, i))}
+            </View>)}
         </View>
-        {data.rows.map(({ number, cells }) =>
-          <View key={number} style={{ flexDirection: "row", borderTopWidth: 1, borderColor: C.line, backgroundColor: data.focus === number ? C.lavender : C.white }}>
-            {cell(String(number), 42, true, "number")}{numbers.map((i, n) => cell(cells[i] || "", widths[n], false, i))}
-          </View>)}
-      </View>
-    </ScrollView>
+      </ScrollView>
+    </View>
     {total > columnsPerView && <View style={wrap}>
       <Button small label="Previous columns" disabled={column === 0} onPress={() => setColumn(column - 1)} />
       <T size={12} color={C.muted}>{columnName(start)}–{columnName(end - 1)}</T>

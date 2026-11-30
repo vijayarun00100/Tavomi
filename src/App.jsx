@@ -845,14 +845,24 @@ function Workspace({ api, screen, navigation, children }) {
       setPreparingVoice(false);
       if (error) setNotice(error.message || "Speech stopped.");
     };
-    const speakOnDevice = async (text) => {
+    const speakOnDevice = async (rest) => {
+      let text = rest;
+      if (!text) {
+        try {
+          const { parts } = await fetchSpeech(a.id, 0, true);
+          text = parts.join(" ");
+        } catch {
+          text = words;
+        }
+      }
+      if (!current()) return;
       try {
-        await speak(text, a.language || language, finished);
+        await speak(masked(text || words), a.language || language, finished);
       } catch (error) {
         finished(error);
       }
     };
-    if (!features.speechProvider || Platform.OS !== "web") return speakOnDevice(words);
+    if (!features.speechProvider || Platform.OS !== "web") return speakOnDevice();
     setPreparingVoice(true);
     await readAloud({
       fetchPart: (part) => fetchSpeech(a.id, part),
@@ -862,7 +872,7 @@ function Workspace({ api, screen, navigation, children }) {
       fallback: (rest) => {
         setPreparingVoice(false);
         setNotice("Using this device’s voice.");
-        return speakOnDevice(rest ? masked(rest) : words);
+        return speakOnDevice(rest);
       },
       done: finished,
     });

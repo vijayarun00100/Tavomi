@@ -903,8 +903,10 @@ def action(request: Request, body: dict):
 @app.post("/api/speech")
 def speak_answer(request: Request, body: dict):
     """One part of a saved answer as audio. The caller names an answer and never sends text."""
-    config = speech_config()
-    require(config, "Spoken answers use this device's voice.", 503)
+    text_only = body.get("textOnly", False)
+    require(type(text_only) is bool, "Invalid speech mode.")
+    config = speech_config() if not text_only else None
+    require(text_only or config, "Spoken answers use this device's voice.", 503)
     answer_id = field(body, "answerId", 64)
     part = body.get("part", 0)
     require(type(part) is int and part >= 0, "Unknown part of the answer.")
@@ -918,6 +920,8 @@ def speak_answer(request: Request, body: dict):
     answer = next((a for a in answers if a.get("id") == answer_id), None)
     require(answer, "Answer not found.", 404)
     parts = speech.spoken_parts(answer)
+    if text_only:
+        return {"parts": parts}
     require(part < len(parts), "Unknown part of the answer.", 404)
     require(
         take_guest_turn(

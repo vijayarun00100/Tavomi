@@ -25,6 +25,7 @@ from .finance import (
     short_date,
     spoken_summary,
 )
+from .narration import OPENINGS, valid_openings
 from .services import mask, request_topic_text
 
 log = logging.getLogger(__name__)
@@ -43,11 +44,12 @@ FIELDS = ("query", "document", "category", "direction", "start", "end", "holder"
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["action", "ids", "offset", *FIELDS],
+    "required": ["action", "ids", "offset", *FIELDS, "narration"],
     "properties": {
         "action": {"type": "string", "enum": list(OPERATIONS)},
         "ids": {"type": "array", "items": {"type": "string"}},
         "offset": {"type": "integer"},
+        "narration": {"type": "array", "items": {"type": "string", "enum": list(OPENINGS)}},
         **{field: {"type": "string"} for field in FIELDS},
         "direction": {"type": "string", "enum": ["", "debit", "credit"]},
     },
@@ -70,6 +72,9 @@ INSTRUCTIONS = (
     "guidance: request a known category. Holdings, insurance status, debt and balances require independent dated evidence. "
     "answer: return only fact ids from findings, read, total, compare or guidance, and only those that answer the question. "
     "Tavomi renders the facts in the user's language. "
+    "With answer, compose a short spoken narration by choosing one opening per selected id in order. "
+    "Use findings to introduce the records, another for a later detail, or plain to read the fact directly. "
+    "Tavomi writes the words in the selected language and inserts the verified facts and numbers. Use an empty narration array for all other actions. "
     "clarify: use query=person, amount, date, document, or payment when that detail is ambiguous, "
     "or query=unrelated when the question is not about these records. "
     "Use empty fields for unused parameters. A later explicit subject overrides focus. Never guess a reference, amount or source."
@@ -86,7 +91,8 @@ def provider_text(text):
 
 
 def validate_action(value):
-    if not isinstance(value, dict) or set(value) != set(SCHEMA["required"]):
+    action_fields = set(SCHEMA["required"]) - {"narration"}
+    if not isinstance(value, dict) or set(value) - {"narration"} != action_fields:
         raise ValueError("Invalid action fields")
     if value["action"] not in OPERATIONS or any(
         not isinstance(value[k], str) or len(value[k]) > 240 for k in FIELDS
@@ -678,12 +684,16 @@ def investigate(
                 ]
                 if sections:
                     publish(f"Putting together {count(len(sections), 'finding')} with their sources")
-                    return new_answer(
+                    answer = new_answer(
                         question,
                         language,
                         spoken_summary(s["text"] for s in sections),
                         sections,
                     )
+                    openings = action.get("narration")
+                    if valid_openings(openings, len(sections)):
+                        answer["_narration"] = openings
+                    return answer
                 return None
             if operation == "clarify":
                 if action["query"] == "person" and len(investigation.holders) < 2:

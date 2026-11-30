@@ -121,6 +121,9 @@ class SpeechTest(unittest.TestCase):
             with self.subTest(setting), patch.dict(os.environ, setting):
                 self.assertIsNone(self.client.get("/api/features").json()["speechProvider"])
                 self.assertEqual(self.read().status_code, 503)
+                text = self.read(textOnly=True)
+                self.assertEqual(text.status_code, 200)
+                self.assertIn("Malligai Jewellers", " ".join(text.json()["parts"]))
         self.provider.assert_not_called()
 
     def test_saved_voice_overrides_and_fallback_follow_the_answer_language(self):
@@ -138,6 +141,7 @@ class SpeechTest(unittest.TestCase):
 
     def test_only_the_callers_own_answer_can_be_read(self):
         self.assertEqual(self.read(self.guest()).status_code, 404)
+        self.assertEqual(self.read(self.guest(), textOnly=True).status_code, 404)
         self.assertEqual(self.read(answerId="not-an-answer").status_code, 404)
         self.assertEqual(self.read(part=99).status_code, 404)
         self.assertEqual(self.read(part=-1).status_code, 422)

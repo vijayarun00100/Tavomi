@@ -6,8 +6,9 @@ import re
 
 import requests
 
+from .narration import narration
 from .services import LANGUAGES, mask
-from .tamil_speech import spoken_numbers
+from .spoken_numbers import spoken_numbers
 
 TIMEOUT = (3, 20)  # connect, then read
 # A short first part starts playing sooner; the rest is fetched while it plays.
@@ -22,13 +23,14 @@ class SpeechError(RuntimeError):
 
 
 def spoken_text(answer):
-    """The words the device voice would say, with symbols that are not words removed."""
-    findings = answer.get("summary") or " ".join(
+    """Read the current verified findings and any evidence update in the answer's language."""
+    findings = narration(answer) or answer.get("summary") or " ".join(
         section.get("text", "") for section in answer.get("sections", [])
     )
     text = mask(" ".join(filter(None, [answer.get("changeNote"), findings])))
-    if answer.get("language") == "ta":
-        text = spoken_numbers(text)
+    language = answer.get("language", "en")
+    if language in LANGUAGES:
+        text = spoken_numbers(text, language)
     text = text.replace(" · ", ", ").replace("•", "")
     return " ".join(text.split())
 

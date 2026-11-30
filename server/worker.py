@@ -49,6 +49,10 @@ def add_change_note(answer, case):
         )
 
 
+def displayed_sections(sections):
+    return [{key: value for key, value in section.items() if key != "_spoken"} for section in sections]
+
+
 def current_answers(connection, user_id, case_id, case):
     """Revise only this member's history under their own case-scoped session."""
     answers = db.history(connection, user_id, case_id)
@@ -81,8 +85,8 @@ def current_answers(connection, user_id, case_id, case):
                     use_model=False,
                     focused=old.get("focusedDocument"),
                 )
-            if (new["sections"], new.get("summary")) != (
-                old["sections"],
+            if (displayed_sections(new["sections"]), new.get("summary")) != (
+                displayed_sections(old["sections"]),
                 old.get("summary"),
             ):
                 old.setdefault(
@@ -90,12 +94,12 @@ def current_answers(connection, user_id, case_id, case):
                     {"summary": old.get("summary"), "sections": old["sections"]},
                 )
                 add_change_note(old, case)
-                old["sections"] = new["sections"]
                 old["summary"] = new["summary"]
                 old.pop("proposedAction", None)
                 if "proposedAction" in new:
                     old["proposedAction"] = new["proposedAction"]
                 old["updated"] = True
+            old["sections"] = new["sections"]
             old["_revision"] = revision
         prior.append(old)
     return prior

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Linking, TextInput, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
+import { isUrgent, wantsSupport } from "../safety";
 import { TourControl } from "./CaseTour";
 import { useMotionAllowed } from "./Motion";
 import {
@@ -114,6 +115,11 @@ function Step({ text, running }) {
   );
 }
 // The question being answered, with what Tavomi is looking at as it goes.
+export function chatScopeLabel(ids) {
+  const count = ids?.length || 0;
+  return count ? `${count} selected transaction${count === 1 ? "" : "s"}` : "All workspace records";
+}
+
 export function PendingTurn({ progress, failure, onRetry, busy }) {
   const steps = progress?.steps?.length ? progress.steps : [progress?.message];
   return (
@@ -123,6 +129,7 @@ export function PendingTurn({ progress, failure, onRetry, busy }) {
         <Kicker>{progress ? "WORKING" : "ANSWER UNAVAILABLE"}</Kicker>
       </View>
       <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>{progress?.question ?? failure.payload.question}</T>
+      <Tag label={chatScopeLabel(progress?.selectedIds ?? failure?.payload.selectedIds)} />
       {progress ? steps.map((step, i) => (
         <Step key={i} text={step} running={i === steps.length - 1} />
       )) : (
@@ -291,6 +298,7 @@ export function Answer({
 }) {
   const [expanded, setExpanded] = useState({}),
     [split, setSplit] = useState(null);
+  const [more, setMore] = useState(false);
   const rows = state.transactions || [],
     sections = a.sections || [],
     index = new Map(rows.map((t) => [t.id, t]));
@@ -337,6 +345,7 @@ export function Answer({
       <T size={20} weight="600" style={{ letterSpacing: -0.4 }}>
         {a.question}
       </T>
+      {a.scope && <Tag label={chatScopeLabel(a.selectedIds)} />}
       {a.updated && <Tag label="Updated with new evidence" />}
       {a.needsReview && <Tag label="Review with new evidence" />}
       {a.needsReview && <Button kind="quiet" small label="Check again" disabled={busy} onPress={() => onRefresh(a.question)} />}
@@ -488,61 +497,48 @@ export function Answer({
           paddingTop: 12,
         }}
       >
-        {[
-          [1, "like", "Helpful"],
-          [-1, "unlike", "Unhelpful"],
-        ].map(([v, icon, label]) => (
-          <Button
-            key={label}
-            icon={icon}
-            small
-            selected={a.rating === v}
-            label={label}
-            onPress={() =>
-              act("rate", { answerId: a.id, rating: a.rating === v ? 0 : v })
-            }
-          />
-        ))}
-        <Button
-          icon="copy"
-          label="Copy"
-          small
-          onPress={() => notify(answerText(a, state))}
-        />
         <Button
           small
           icon={reading ? "stop" : "volume"}
           label={preparingVoice ? "Preparing voice…" : reading ? "Stop reading" : "Read aloud"}
           onPress={reading ? stopSpeech : () => onRead(a)}
         />
-        <Button
-          small
-          icon="note"
-          label="Make visit note"
-          onPress={() => onNote(a)}
-        />
-        <Button
-          small
-          icon="trash"
-          label="Delete"
-          kind="quiet"
-          onPress={() => onDelete(a)}
-        />
+        <Hit label="More answer actions" accessibilityState={{ expanded: more }}
+          onPress={() => setMore(!more)} style={{ ...row, gap: 5, paddingHorizontal: 8, minHeight: 32 }}>
+          <T size={13} weight="600" color={C.accent}>More</T>
+          <Icon name={more ? "down" : "right"} size={13} color={C.accent} />
+        </Hit>
       </View>
+      {more && (
+        <View style={wrap}>
+          {[[1, "like", "Helpful"], [-1, "unlike", "Unhelpful"]].map(([v, icon, label]) => (
+            <Button key={label} icon={icon} small selected={a.rating === v} label={label}
+              onPress={() => act("rate", { answerId: a.id, rating: a.rating === v ? 0 : v })} />
+          ))}
+          <Button icon="copy" label="Copy" small onPress={() => notify(answerText(a, state))} />
+          <Button icon="note" label="Make visit note" small onPress={() => onNote(a)} />
+          <Button icon="trash" label="Delete" kind="quiet" small onPress={() => onDelete(a)} />
+        </View>
+      )}
     </View>
   );
 }
 // Answers saved before chats existed each form their own.
 export const chatOf = (answer) => answer.chatId || answer.id;
 
-export function Chats({ state, openChat }) {
+export function Chats({ state, drafts, openChat }) {
   const [q, setQ] = useState("");
   const chats = new Map();
   for (const a of state.answers || []) {
     const id = chatOf(a);
     chats.set(id, [...(chats.get(id) || []), a]);
   }
-  const latest = (turns) => turns[turns.length - 1].createdAt || "";
+  for (const [key, entry] of Object.entries(drafts)) {
+    if (!key.startsWith("chat:") || !entry.text?.trim() || isUrgent(entry.text) || wantsSupport(entry.text)) continue;
+    const id = key.slice(5);
+    if (!chats.has(id)) chats.set(id, [{ question: masked(entry.text) }]);
+  }
+  const latest = turns => turns[turns.length - 1].createdAt || "";
   const list = [...chats]
     .filter(([, turns]) => turns.some((a) => a.question?.toLowerCase().includes(q.toLowerCase())))
     .sort(([, a], [, b]) => latest(b).localeCompare(latest(a)));
@@ -562,7 +558,7 @@ export function Chats({ state, openChat }) {
         list.map(([id, turns]) => (
           <Hit
             label={"Open chat " + turns[0].question}
-            onPress={() => openChat(id)}
+            onPress={() => openChat(id === "new" ? null : id)}
             key={id}
             style={{
               ...row,
@@ -576,8 +572,8 @@ export function Chats({ state, openChat }) {
             <View style={{ flex: 1, gap: 4 }}>
               <T weight="600">{turns[0].question}</T>
               <T size={12} color={C.muted}>
-                {day(latest(turns), true)}
-                {" · " + turns.length + (turns.length === 1 ? " question" : " questions")}
+                {latest(turns) ? `${day(latest(turns), true)} · ${turns.length} ${turns.length === 1 ? "question" : "questions"}` : "Draft"}
+                {latest(turns) && drafts["chat:" + id]?.text?.trim() ? " · Draft" : ""}
                 {turns.some((a) => a.updated) ? " · Updated with new evidence" : ""}
               </T>
             </View>

@@ -65,6 +65,7 @@ import {
   ExportPreview,
   Chats,
   PendingTurn,
+  chatScopeLabel,
   chatOf,
   NoteEditor,
   Notes,
@@ -121,6 +122,9 @@ const meta = {
   ],
 };
 const renderContext = createContext(null);
+const turnId = () => Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+const chatDraftKey = id => "chat:" + (id || "new");
+const sameSelection = (left, right) => left.length === right.length && left.every((id, i) => id === right[i]);
 function WorkspaceRoute({ route }) {
   return useContext(renderContext)(route.name);
 }
@@ -553,7 +557,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     language,
     setLanguage,
     saveDraft,
-    draft,
+    drafts,
     features,
     playRecording,
     stopRecordingPlayback,
@@ -580,6 +584,12 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     [urgent, setUrgent] = useState(false);
   const screen = location ? (tourIndex === null ? location.screen : tourSteps[tourIndex].screen) : nativeScreen;
   const chatId = location?.screen === "Ask Tavomi" ? location.chatId : currentChatId;
+  const inChat = screen === "Ask Tavomi";
+  const draftId = inChat ? chatDraftKey(chatId) : "workspace";
+  const draft = drafts[draftId] || {};
+  const turns = chatId ? (state.answers || []).filter(a => chatOf(a) === chatId) : [];
+  const lastTurn = inChat ? turns[turns.length - 1] : undefined;
+  const selectedIds = inChat ? draft.selectedIds ?? lastTurn?.selectedIds ?? [] : [];
   const sourceLocators = useRef(new Map());
   const record = location?.record;
   const modal = localModal || (record && { ...record, locator: sourceLocators.current.get(record.entry) });
@@ -588,11 +598,11 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     pageHeading = useRef(null),
     focusAfterTour = useRef(false),
     beforePause = useRef("Overview"),
-    draftRef = useRef(draft || ""),
+    draftRef = useRef(draft.text || ""),
     voiceSession = useRef(0),
     readRun = useRef(0),
     focusRecordingControls = useRef(false),
-    spokenDraft = useRef(""),
+    spokenDraft = useRef(null),
     recordFocus = useRef(null),
     threadTop = useRef(0),
     shownTurn = useRef(null),
@@ -601,7 +611,10 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     withRequest = useRef(false);
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  draftRef.current = draft || "";
+  draftRef.current = draft.text || "";
+  const editDraft = text => saveDraft(draftId, { text });
+  const clearSubmittedDraft = (key, question) => saveDraft(key, entry =>
+    (entry.text || "").trim() === question ? { ...entry, text: "" } : entry);
   function close() {
     if (!localModal && location?.record) closeRecord();
     else setModal(null);
@@ -787,16 +800,16 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     if (result) setNotice("Family category saved.");
     return Boolean(result);
   }
-  async function onAsk(raw, selectedIds = []) {
+  async function onAsk(raw) {
     const question = String(raw || "").trim();
     if (!question || busyRef.current || withRequest.current) return;
     if (isUrgent(question)) {
-      if (draftRef.current.trim() === question) saveDraft("");
+      clearSubmittedDraft(draftId, question);
       pause(true);
       return;
     }
     if (wantsSupport(question)) {
-      if (draftRef.current.trim() === question) saveDraft("");
+      clearSubmittedDraft(draftId, question);
       setModal({type:"supportChoice"});
       return;
     }
@@ -805,24 +818,20 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
         question,
       )
     ) {
-      if (draftRef.current.trim() === question) saveDraft("");
+      clearSubmittedDraft(draftId, question);
       pause(false);
       return;
     }
     if (asksToAddDocument(question)) {
-      if (draftRef.current.trim() === question) saveDraft("");
-      spokenDraft.current = "";
+      clearSubmittedDraft(draftId, question);
+      spokenDraft.current = null;
       Keyboard.dismiss();
       await addDocument();
       return;
     }
-    // Only the chat view continues a chat. Asking from anywhere else starts one.
-    const inChat = screen === "Ask Tavomi" && Boolean(chatId);
-    const thread = inChat ? chatTurns() : [];
-    const lastTurn = thread[thread.length - 1];
-    const receipts = receiptCommand(question, state);
+    const receipts = selectedIds.length ? null : receiptCommand(question, state);
     if (receipts && (receipts.length || !features.aiProvider || state.isSampleCase)) {
-      if (draftRef.current.trim() === question) saveDraft("");
+      clearSubmittedDraft(draftId, question);
       if (receipts.length === 1) fileDetail(receipts[0].doc,receipts[0].locator);
       else setModal({type:"receiptChoices",receipts});
       return;
@@ -835,21 +844,22 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       confirmsCategory &&
       lastTurn?.proposedAction?.type === "categorize"
     ) {
-      if (await applyProposal(lastTurn.proposedAction)) saveDraft("");
+      if (await applyProposal(lastTurn.proposedAction)) clearSubmittedDraft(draftId, question);
       return;
     }
     const failed = inChat && failedTurns[chatId]?.payload;
-    if (failed && failed.question === question && failed.language === language) {
+    if (failed && failed.question === question && failed.language === language
+      && sameSelection(failed.selectedIds, selectedIds)) {
       return submitQuestion(failed);
     }
     const source = recordFocus.current;
     const pointed = source?.screen === screen && source.chatId === (inChat ? chatId : null)
       && /\b(this|that|it)\b|இந்த|இது|அந்த|यह|इस|वह/iu.test(question);
     const focus = pointed ? source.focus : lastTurn ? { answerId: lastTurn.id } : {};
-    const unique = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    const unique = turnId();
     return submitQuestion({
       question, language, selectedIds, focus,
-      chatId: inChat ? chatId : "chat-" + unique,
+      chatId: inChat && chatId ? chatId : "chat-" + unique,
       requestId: "q-" + unique,
     });
   }
@@ -857,6 +867,12 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
     if (busyRef.current || withRequest.current) return;
     withRequest.current = true;
     const { question, chatId: thread } = payload;
+    const threadDraft = chatDraftKey(thread);
+    if (threadDraft !== draftId && draftRef.current.trim() === question) {
+      saveDraft(threadDraft, { text: draftRef.current });
+      clearSubmittedDraft(draftId, question);
+      if (spokenDraft.current?.id === draftId) spokenDraft.current.id = threadDraft;
+    }
     setChatId(thread);
     move("Ask Tavomi", false, thread, location?.screen === "Ask Tavomi" && !location.chatId);
     try {
@@ -870,9 +886,13 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       if (saved) {
         freshAnswer.current = saved.id;
         recordFocus.current = null;
-        if (draftRef.current.trim() === question) saveDraft("");
-        if (spokenDraft.current && question === spokenDraft.current) {
-          spokenDraft.current = "";
+        saveDraft(threadDraft, entry => ({
+          text: (entry.text || "").trim() === question ? "" : entry.text,
+          selectedIds: entry.selectedIds && !sameSelection(entry.selectedIds, payload.selectedIds)
+            ? entry.selectedIds : undefined,
+        }));
+        if (spokenDraft.current?.id === threadDraft && question === spokenDraft.current.text) {
+          spokenDraft.current = null;
           if (!location || visibleChat.current === chatOf(saved)) void onRead(saved);
         }
       }
@@ -906,9 +926,9 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       voice.start((text) => {
         if (session === voiceSession.current && text?.trim()) {
           const next = [draftRef.current.trim(), text.trim()].filter(Boolean).join(" ");
-          spokenDraft.current = next;
+          spokenDraft.current = { id: draftId, text: next };
           draftRef.current = next;
-          saveDraft(next);
+          editDraft(next);
         }
       }),
     );
@@ -968,11 +988,12 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   function composer(compact) {
     return (
       <Composer
+          key={draftId}
           hasRecords={Boolean(state.documents?.length || state.transactions?.length)}
           isSample={state.isSampleCase}
           voiceProvider={api.voiceProvider}
-          question={draft || ""}
-          setQuestion={saveDraft}
+          question={draft.text || ""}
+          setQuestion={editDraft}
           onAsk={onAsk}
           onVoice={onVoice}
           onPrepareExternalVoice={silence}
@@ -986,16 +1007,18 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       />
     );
   }
-  function chatTurns() {
-    return (state.answers || []).filter((a) => chatOf(a) === chatId);
-  }
-  function startChat() {
-    setChatId(null);
+  function openChat(id) {
+    setChatId(id);
     recordFocus.current = null;
-    move("Ask Tavomi", false, null);
+    move("Ask Tavomi", false, id);
+  }
+  function askSelected() {
+    if (!selected.length || busyRef.current) return;
+    const id = "chat-" + turnId();
+    saveDraft(chatDraftKey(id), { selectedIds: selected });
+    openChat(id);
   }
   function answerPage() {
-    const thread = chatTurns();
     const pending = api.questionProgress?.chatId === chatId ? api.questionProgress : null;
     const failed = failedTurns[chatId];
     return (
@@ -1005,19 +1028,20 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       >
         <View style={wrap}>
           <Button small icon="chat" label="All chats" onPress={() => go("Chats")} />
-          <Button small icon="plus" label="New chat" onPress={startChat} />
+          <Button small icon="plus" label="New chat" onPress={() => openChat(null)} />
         </View>
-        {!thread.length && !pending && !failed && (
+        {!turns.length && !pending && !failed && (
           <Empty
             icon="chat"
-            title="New chat"
-            body="Ask about a payment or a document. Follow-up questions stay in this chat."
+            title={selectedIds.length ? "Ask about these payments" : "New chat"}
+            body={selectedIds.length ? "Ask what they were for or which records support them."
+              : "Ask about a payment or a document. Follow-up questions stay in this chat."}
           />
         )}
-        {thread.map((a, i) => (
+        {turns.map((a, i) => (
           <View
             key={a.id}
-            onLayout={thread.length > 1 && i === thread.length - 1
+            onLayout={turns.length > 1 && i === turns.length - 1
               ? (e) => {
                   // Bring the newest turn into view once.
                   if (shownTurn.current === a.id) return;
@@ -1071,7 +1095,6 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
               onRetry={() => submitQuestion(failed.payload)} />
           </View>
         )}
-        {composer(true)}
       </View>
     );
   }
@@ -1105,9 +1128,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           selected={selected}
           setSelected={setSelected}
           busy={busy}
-          askSelected={() =>
-            onAsk("Show the total for the selected transactions", selected)
-          }
+          askSelected={askSelected}
           recategorize={() => setModal({ type: "category" })}
         />
       );
@@ -1115,10 +1136,8 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
       return (
         <Chats
           state={state}
-          openChat={(id) => {
-            setChatId(id);
-            move("Ask Tavomi", false, id);
-          }}
+          drafts={drafts}
+          openChat={openChat}
         />
       );
     if (n === "Ask Tavomi") return answerPage();
@@ -1427,7 +1446,8 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
   const [heading, description] = meta[screen] || meta.Overview;
   const picture = state.isDemo ? null : state.userPicture;
   const pageGutter = side ? (medium ? 23 : 37) : 15;
-  const showChatComposer = screen === "Chats" && tourIndex === null;
+  const showChatComposer = (screen === "Chats" || inChat) && tourIndex === null;
+  const pageWidth = showChatComposer ? 840 : 1240;
   return (
     <KeyboardAvoidingView
       style={{
@@ -1525,7 +1545,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
           </View>
           <ScrollView
             ref={scroll}
-            testID={showChatComposer ? "chat-list-scroll" : undefined}
+            testID={screen === "Chats" ? "chat-list-scroll" : inChat ? "chat-thread-scroll" : undefined}
             style={{ flex: 1 }}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
@@ -1536,7 +1556,7 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
             }}
           >
             <View
-              style={{ width: "100%", maxWidth: 1240, gap: wide ? 19 : 15 }}
+              style={{ width: "100%", maxWidth: pageWidth, gap: wide ? 19 : 15 }}
             >
               {screen !== "Transactions" && <View
                 style={{
@@ -1616,7 +1636,16 @@ function Workspace({ api, screen: nativeScreen, navigation, location, visit, clo
               paddingTop: 8,
               paddingBottom: (side ? Math.max(12, inset.bottom) : 8) + (voice.active && !modal ? 56 : 0),
             }}>
-              <View style={{ width: "100%", maxWidth: 1240 }}>{composer(true)}</View>
+              <View style={{ width: "100%", maxWidth: pageWidth, gap: 5 }}>
+                <View testID="chat-scope" style={{ ...wrap, justifyContent: "space-between" }}>
+                  <Tag label={chatScopeLabel(selectedIds)} />
+                  {!!selectedIds.length && (
+                    <Button small kind="quiet" label="Search all records" disabled={busy || voice.active || voice.transcribing}
+                      onPress={() => saveDraft(draftId, { selectedIds: [] })} />
+                  )}
+                </View>
+                {composer(true)}
+              </View>
             </View>
           )}
           {!side && (

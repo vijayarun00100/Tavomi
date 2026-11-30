@@ -427,7 +427,7 @@ async function run(viewport) {
       releaseAnswer();
       holdAnswer = null;
     }
-    await button("Helpful").waitFor();
+    await button("More answer actions").waitFor();
     await progress.waitFor({ state: "hidden" });
     activeQuestion = null;
     assert.equal(asks.length, 1);
@@ -438,6 +438,7 @@ async function run(viewport) {
         .isVisible(),
       true,
     );
+    await button("More answer actions").click();
     await button("Copy").click();
     await page.waitForFunction(() => window.qaClipboard?.includes("₹4,000"));
     assert.doesNotMatch(
@@ -452,12 +453,11 @@ async function run(viewport) {
     await button("Helpful").click();
     assert.equal((await rated).status(), 200);
     await page.reload();
-    await openListedWorkspace(page, sampleName);
-    if (viewport.width < 700) await button("More").click();
-    await button("Chats").click();
+    await button("All chats").click();
     await page
       .getByRole("button", { name: /^Open chat Show gold scheme/ })
       .click();
+    await button("More answer actions").click();
     const cleared = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === "/api/action" &&
@@ -534,7 +534,7 @@ async function run(viewport) {
     );
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.reload();
-    await openListedWorkspace(page, sampleName);
+    await button("Overview").click();
     await button("Start voice input").click();
     await button("Stop microphone").waitFor();
     await verifyPcmLevels(page, true);
@@ -604,6 +604,7 @@ async function run(viewport) {
       else
         await page.evaluate(() => localStorage.removeItem("qaNoRecognition"));
       await page.reload();
+      await button("Switch workspace").click();
       await openListedWorkspace(page, sampleName);
       await start.getByText("Dictate", { exact: true }).waitFor();
       const draft = "Review fictional June receipts";
@@ -638,6 +639,7 @@ async function run(viewport) {
         await page
           .getByRole("button", { name: /^Open chat Show gold scheme/ })
           .click();
+        assert.equal(await input.inputValue(), "", "The case draft must stay outside the saved chat.");
         await start.getByText("Dictate", { exact: true }).waitFor();
         await start.click();
         await page.waitForFunction(

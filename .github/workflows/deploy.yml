@@ -26,6 +26,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install OCR and document tools
+        timeout-minutes: 12
         run: bash .github/scripts/install-test-tools.sh
       - name: Test without provider keys
         run: |

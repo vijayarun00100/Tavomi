@@ -25,10 +25,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Install OCR and document tools
+        run: bash .github/scripts/install-test-tools.sh
       - name: Test without provider keys
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y antiword tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin tesseract-ocr-tam
           python -m pip install -r tests/requirements.txt
           python -m unittest discover -s tests -q
 

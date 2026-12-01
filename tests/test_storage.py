@@ -154,7 +154,7 @@ class StorageMigrationTest(unittest.TestCase):
                         "SELECT count(*) AS n FROM transaction_sources WHERE case_id=?",
                         (cid,),
                     ).fetchone()["n"],
-                    2,
+                    sum(len(t.get("evidence", [])) for t in case["transactions"]),
                 )
 
 

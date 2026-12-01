@@ -28,9 +28,9 @@ class LocalAnswerTest(unittest.TestCase):
 
     def test_document_questions_describe_the_files(self):
         sections = self.ask("what does the document contain?")
-        self.assertEqual(len(sections), 3)
+        self.assertEqual(len(sections), 6)
         statement = sections[0]
-        for expected in ("6 entries", "5 May 2026", "12 Jul 2026", "Paid ₹7,500", "Received ₹860", "R. Kumar"):
+        for expected in ("14 entries", "5 May 2026", "12 Jul 2026", "Paid ₹43,980", "Received ₹2,110", "R. Kumar"):
             self.assertIn(expected, statement["text"])
         self.assertEqual(statement["citations"][0]["documentId"], BANK)
         receipt = self.ask("What does the May receipt say?")
@@ -44,7 +44,7 @@ class LocalAnswerTest(unittest.TestCase):
     def test_asking_what_a_file_is_describes_it(self):
         for question in ("what document is it?", "What is this file?", "what kind of document is this"):
             sections = self.ask(question)
-            self.assertIn("Statement with 6 entries", sections[0]["text"], question)
+            self.assertIn("Statement with 14 entries", sections[0]["text"], question)
         guide = self.ask("Which documents should I take to the SBI bank?")
         self.assertEqual([s["topic"] for s in guide], ["guide"])
 
@@ -57,11 +57,11 @@ class LocalAnswerTest(unittest.TestCase):
 
         investigation = Investigation(case, "en", find)
         first = investigation.read([investigation.handle("document", BANK)], "")[0]
-        self.assertIn("Statement with 6 entries", first["text"])
+        self.assertIn("Statement with 14 entries", first["text"])
 
     def test_largest_check_and_reference_questions(self):
         largest = self.ask("What was the biggest payment?")[0]
-        self.assertIn("3 entries share the largest amount, ₹2,000", largest["text"])
+        self.assertIn("₹12,000: 22 Jun 2026 · Sunpetal Life Assurance", largest["text"])
         check = self.ask("Which payments should I be worried about?")[0]
         self.assertEqual(check["transactionIds"], [row(seed_case(), "TVM-G0705")["id"]])
         cited = self.ask("What is TVM-U0517?")
@@ -83,7 +83,7 @@ class AgentFindingTest(unittest.TestCase):
         self.assertIn("unconfirmed", dividend)
         self.assertNotIn("Paid", dividend)
         self.assertIn("1 of 3", payment_total([rows[0], rows[1], rows[3]], tool(), "en")["text"])
-        nothing = Investigation(case, "en", lambda *a: ([], False)).execute(tool(category="debt"))
+        nothing = Investigation(case, "en", lambda *a: ([], False)).execute(tool(category="debt", start="2027-01-01"))
         self.assertIn("No matching entries", nothing["text"])
 
     def test_payment_evidence_links_its_receipt_and_offers_the_missing_one(self):

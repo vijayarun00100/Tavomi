@@ -362,7 +362,7 @@ class AcceptanceTest(unittest.TestCase):
             self.assertIn("2026-07-05", answer["summary"])
             self.assertTrue(answer["sections"][0]["offerSampleReceipt"])
             self.assertEqual(answer["steps"][0], "Checking your records")
-            self.assertIn("3 documents and 6 payments", answer["steps"][1])
+            self.assertIn("11 documents and 14 payments", answer["steps"][1])
             self.assertNotIn("_narration", answer)
             updated = self.act("demoReceipt")["answers"][-1]
             speech_reply = self.ok(self.client.post(
@@ -385,7 +385,7 @@ class AcceptanceTest(unittest.TestCase):
                 with self.subTest(opening=opening):
                     provider.return_value = agent_step("answer", ids=["p1"], narration=[opening])
                     answer = self.ask("What does the statement contain?", "hi")
-                    self.assertIn("₹7,500", answer["summary"])
+                    self.assertIn("₹43,980", answer["summary"])
                     self.assertNotIn("_narration", answer)
                     self.assertNotIn("_spoken", answer["sections"][0])
                     result = self.ok(self.client.post(
@@ -394,12 +394,12 @@ class AcceptanceTest(unittest.TestCase):
                     ))
                     self.assertNotIn("audio", result)
                     words = " ".join(result["parts"])
-                    self.assertIn("इस स्टेटमेंट में छः प्रविष्टियाँ हैं।", words)
+                    self.assertIn("इस स्टेटमेंट में चौदह प्रविष्टियाँ हैं।", words)
                     self.assertIn("पाँच मई दो हज़ार छब्बीस", words)
-                    self.assertIn("सात हज़ार पाँच सौ रुपये", words)
-                    self.assertIn("आठ सौ साठ रुपये", words)
-                    self.assertIn("DEMO INDUSTRIES DIV", words)
-                    self.assertNotIn("₹7,500", words)
+                    self.assertIn("तैंतालीस हज़ार नौ सौ अस्सी रुपये", words)
+                    self.assertIn("दो हज़ार एक सौ दस रुपये", words)
+                    self.assertIn("Moonfern Life Cover", words)
+                    self.assertNotIn("₹43,980", words)
                     self.assertNotIn("कोई भुगतान नहीं हुआ।", words)
                     self.assertEqual("आपके रिकॉर्ड में यह जानकारी मिली है।" in words, opening == "findings")
             self.assertEqual(provider.call_count, 2)

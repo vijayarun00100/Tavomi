@@ -276,3 +276,124 @@ GRANT INSERT ON invites,jobs TO tavomi_api;
 GRANT SELECT,INSERT,UPDATE ON history TO tavomi_api;
 REVOKE UPDATE ON jobs FROM tavomi_worker;
 GRANT SELECT,UPDATE(status,lease) ON jobs TO tavomi_worker;
+
+CREATE OR REPLACE FUNCTION tavomi_agent_grant(r agent_runs) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+    SELECT EXISTS(
+        SELECT 1 FROM sessions s JOIN members m ON (m.user_id,m.case_id)=(r.user_id,r.case_id)
+        LEFT JOIN family_archive f ON f.case_id=r.case_id
+        WHERE s.digest=r.grant_digest AND s.user_id=r.user_id
+          AND s.expires>extract(epoch FROM statement_timestamp())::bigint
+          AND (f.case_id IS NULL OR (f.owner_id=r.user_id AND m.role='owner' AND s.archive_verified=1))
+    )
+$$;
+
+CREATE OR REPLACE FUNCTION tavomi_agent_actor()
+RETURNS TABLE(user_id uuid,case_id uuid,name text,demo integer,role text,picture text,is_family_archive boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+    SELECT r.user_id,r.case_id,u.name,u.demo,m.role,u.picture,f.case_id IS NOT NULL
+    FROM agent_runs r JOIN users u ON u.id=r.user_id
+    JOIN members m ON (m.user_id,m.case_id)=(r.user_id,r.case_id)
+    LEFT JOIN family_archive f ON f.case_id=r.case_id
+    WHERE r.id::text=current_setting('tavomi.agent_run',true)
+      AND r.claim=current_setting('tavomi.agent_claim',true)
+      AND r.claim<>'' AND r.status='running'
+      AND r.lease>extract(epoch FROM statement_timestamp())::bigint
+      AND tavomi_agent_grant(r)
+$$;
+
+CREATE OR REPLACE FUNCTION tavomi_claim_agent(owner text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE claimed uuid;
+BEGIN
+    DELETE FROM agent_runs WHERE status IN ('succeeded','failed','stopped','support')
+      AND updated<extract(epoch FROM now())::bigint-604800;
+    UPDATE agent_runs r SET status='paused',claim='',lease=0,updated=extract(epoch FROM now())::bigint
+    WHERE r.status IN ('queued','running','retry_scheduled','waiting_for_user','waiting_for_approval') AND NOT tavomi_agent_grant(r);
+    WITH ready AS (
+        SELECT id FROM agent_runs r WHERE (status='queued' OR (status='running' AND lease<=extract(epoch FROM now())::bigint)
+            OR (status='retry_scheduled' AND wake<=extract(epoch FROM now())::bigint))
+        AND tavomi_agent_grant(r) ORDER BY updated,id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ) UPDATE agent_runs r SET status='running',claim=owner,lease=extract(epoch FROM now())::bigint+90
+        FROM ready WHERE r.id=ready.id RETURNING r.id INTO claimed;
+    RETURN claimed;
+END $$;
+
+CREATE OR REPLACE FUNCTION tavomi_agent_meter(day_key text,visitor_limit integer,global_limit integer) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE visitor text; guest integer;
+BEGIN
+    SELECT a.user_id::text,a.demo INTO visitor,guest FROM tavomi_agent_actor() a;
+    IF visitor IS NULL THEN RETURN FALSE; END IF;
+    IF guest=0 THEN RETURN TRUE; END IF;
+    INSERT INTO agent_usage(day,subject) VALUES(day_key,'guest'),(day_key,visitor) ON CONFLICT DO NOTHING;
+    PERFORM 1 FROM agent_usage WHERE day=day_key AND subject IN ('guest',visitor) ORDER BY subject FOR UPDATE;
+    IF EXISTS(SELECT 1 FROM agent_usage WHERE day=day_key AND
+        ((subject='guest' AND calls>=global_limit) OR (subject=visitor AND calls>=visitor_limit))) THEN RETURN FALSE; END IF;
+    UPDATE agent_usage SET calls=calls+1 WHERE day=day_key AND subject IN ('guest',visitor);
+    RETURN TRUE;
+END $$;
+
+CREATE OR REPLACE FUNCTION tavomi_agent_lock_case() RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+    PERFORM 1 FROM cases WHERE id=(SELECT case_id FROM tavomi_agent_actor()) FOR UPDATE;
+    RETURN FOUND;
+END $$;
+
+REVOKE ALL ON FUNCTION tavomi_agent_grant(agent_runs),tavomi_agent_actor(),tavomi_claim_agent(text),tavomi_agent_meter(text,integer,integer),tavomi_agent_lock_case() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tavomi_agent_actor(),tavomi_claim_agent(text),tavomi_agent_meter(text,integer,integer),tavomi_agent_lock_case() TO tavomi_worker;
+ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_usage ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS api_run ON agent_runs;
+CREATE POLICY api_run ON agent_runs TO tavomi_api USING ((case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_actor()))
+    WITH CHECK ((case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_actor()));
+DROP POLICY IF EXISTS worker_run ON agent_runs;
+CREATE POLICY worker_run ON agent_runs TO tavomi_worker USING (id::text=current_setting('tavomi.agent_run',true)
+    AND claim=current_setting('tavomi.agent_claim',true) AND (case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_agent_actor()))
+    WITH CHECK (id::text=current_setting('tavomi.agent_run',true) AND (case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_agent_actor()));
+DROP POLICY IF EXISTS api_run_event ON agent_events;
+CREATE POLICY api_run_event ON agent_events TO tavomi_api USING (EXISTS(SELECT 1 FROM agent_runs WHERE id=run_id));
+DROP POLICY IF EXISTS worker_run_event ON agent_events;
+CREATE POLICY worker_run_event ON agent_events TO tavomi_worker USING (EXISTS(SELECT 1 FROM agent_runs WHERE id=run_id))
+    WITH CHECK (EXISTS(SELECT 1 FROM agent_runs WHERE id=run_id));
+DROP POLICY IF EXISTS agent_history ON history;
+CREATE POLICY agent_history ON history TO tavomi_worker USING ((case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_agent_actor()))
+    WITH CHECK ((case_id,user_id) IN (SELECT case_id,user_id FROM tavomi_agent_actor()));
+DO $$ DECLARE t text; key text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['cases','case_transactions','transaction_sources','evidence_units'] LOOP
+        key := CASE WHEN t='cases' THEN 'id' ELSE 'case_id' END;
+        EXECUTE format('DROP POLICY IF EXISTS agent_case_read ON %I',t);
+        EXECUTE format('CREATE POLICY agent_case_read ON %I FOR SELECT TO tavomi_worker USING (%I=(SELECT case_id FROM tavomi_agent_actor()))',t,key);
+    END LOOP;
+END $$;
+GRANT SELECT,INSERT,UPDATE ON agent_runs TO tavomi_api;
+GRANT SELECT ON agent_events TO tavomi_api;
+GRANT SELECT,UPDATE(status,lease,wake,retries,revision,checkpoint,interaction,reply,answer_id,detail,updated,payload) ON agent_runs TO tavomi_worker;
+GRANT SELECT,INSERT ON agent_events TO tavomi_worker;
+GRANT SELECT,INSERT,UPDATE ON history TO tavomi_worker;
+
+CREATE OR REPLACE FUNCTION tavomi_case_members()
+RETURNS TABLE(user_id uuid,name text,role text,uploads bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+    SELECT m.user_id,u.name,m.role,(SELECT COUNT(*) FROM files f WHERE f.case_id=m.case_id AND f.uploader=m.user_id)
+    FROM tavomi_actor() a JOIN members m ON m.case_id=a.case_id JOIN users u ON u.id=m.user_id
+    WHERE a.demo=0 ORDER BY CASE WHEN m.role='owner' THEN 0 ELSE 1 END,u.name,m.user_id
+$$;
+REVOKE ALL ON FUNCTION tavomi_case_members() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tavomi_case_members() TO tavomi_api;
+
+CREATE OR REPLACE FUNCTION tavomi_reindex_records() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE count_rows integer;
+BEGIN
+    UPDATE jobs j SET index_only=1,status='queued',lease=0,claim='',attempts=0,allow_vision=0
+    WHERE j.file_id IN (SELECT f.id FROM files f JOIN tavomi_actor() a ON a.case_id=f.case_id
+                         WHERE a.role='owner' AND a.demo=0) AND j.status IN ('done','review');
+    GET DIAGNOSTICS count_rows=ROW_COUNT;
+    RETURN count_rows;
+END $$;
+REVOKE ALL ON FUNCTION tavomi_reindex_records() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tavomi_reindex_records() TO tavomi_api;

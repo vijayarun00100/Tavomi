@@ -133,7 +133,7 @@ export function Support({
       {!urgent && contacts && (
         <Panel title="Talk to someone">{directory}</Panel>
       )}
-      <Panel title="Listen in your language">
+      {!!(support.recordings || []).length && <Panel title="Listen in your language">
         <View style={wrap}>
           {Object.entries(languages).map(([k, l]) => (
             <Button
@@ -192,7 +192,7 @@ export function Support({
             A clinician recording in this language is currently unavailable.
           </T>
         )}
-      </Panel>
+      </Panel>}
     </View>
   );
 }
@@ -274,7 +274,7 @@ export function Settings({
         )}
         {Boolean(features?.aiProvider) && (
           <T size={12} color={C.muted}>
-            Tavomi’s AI reads your questions, the records needed to answer them and uploaded images.
+            The answer service receives redacted questions and relevant excerpts. Identity documents and private images are processed locally.
           </T>
         )}
         {Boolean(features?.speechProvider) && (

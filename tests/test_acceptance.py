@@ -359,7 +359,7 @@ class AcceptanceTest(unittest.TestCase):
         ):
             answer = self.ask("Which payment needs a receipt?")
             self.assertEqual((answer["answerMode"], provider.call_count), ("agent", 1))
-            self.assertIn("2026-07-05", answer["summary"])
+            self.assertIn("5 Jul 2026", answer["summary"])
             self.assertTrue(answer["sections"][0]["offerSampleReceipt"])
             self.assertEqual(answer["steps"][0], "Checking your records")
             self.assertIn("11 documents and 14 payments", answer["steps"][1])
@@ -375,6 +375,21 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn("R. Kumar", updated["summary"])
         self.assertIn("repair", " ".join(speech_reply["parts"]))
         self.assertIn("R. Kumar", " ".join(speech_reply["parts"]))
+
+    def test_a_checked_answer_drops_its_blocks_when_new_evidence_changes_it(self):
+        blocks = [{"type": "text", "text": "One payment of {p1.total} still needs a receipt", "fact": "p1", "chart": ""}]
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}),
+            patch("server.evidence_agent.request_topic_text",
+                  return_value=agent_step("answer", ids=["p1"], blocks=blocks, followUps=["Who was paid most?"])),
+        ):
+            answer = self.ask("Which payment needs a receipt?")
+            self.assertEqual(answer["blocks"][0]["text"], "One payment of ₹2,000 still needs a receipt")
+            self.assertEqual(answer["followUps"], ["Who was paid most?"])
+            updated = self.act("demoReceipt")["answers"][-1]
+        self.assertTrue(updated["updated"])
+        self.assertNotIn("blocks", updated)
+        self.assertNotIn("followUps", updated)
 
     def test_hindi_model_narration_is_private_and_uses_verified_amounts(self):
         with (
@@ -543,54 +558,38 @@ class AcceptanceTest(unittest.TestCase):
             self.assertEqual(updated["rating"], 1)
             self.assertEqual(provider.call_count, 2)
 
-    def test_vision_model_reads_images_and_local_ocr_is_not_used(self):
-        self.open_test_workspace("image-fictional-owner")
+    def test_hosted_vision_follows_the_setting_the_workspace_switch_and_the_identity_check(self):
         text = "Fictional receipt\nChain clasp repair\nReference: NILA-JUL-26\nAmount: INR 2000"
         with (
             patch.dict(
-                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key"}
+                os.environ, {"AI_PROVIDER": "gloo", "GLOO_API_KEY": "synthetic-key", "TAVOMI_HOSTED_VISION": "0"}
             ),
-            patch(
-                "server.worker.read_hosted_image",
-                side_effect=[text, "", "Fictional second scan", "FICTIONAL SCANNED TABLE"],
-            ) as remote,
+            patch("server.worker.read_hosted_image", return_value=text) as remote,
             patch("server.worker.recognize", return_value="Local extraction") as local,
         ):
-            def upload(label, contents):
-                result = self.ok(
-                    self.client.post(
-                        "/api/upload",
-                        headers=self.headers,
-                        files={"file": (label, receipt_photo(contents))},
-                    )
-                )
-                self.assertTrue(worker.process_one())
-                return result["documents"][-1]["id"]
-
-            image_id = upload("prepared.png", text)
-            unreadable = upload("unreadable.png", "Blurred fictional scan")
-            upload("second.png", "Second fictional scan")
-            pdf = self.ok(
-                self.client.post(
-                    "/api/upload",
-                    headers=self.headers,
-                    files={"file": ("mixed.pdf", mixed_scan())},
-                )
-            )
-            self.assertTrue(worker.process_one())
-            self.assertEqual(remote.call_count, 4)
-            self.assertEqual(local.call_count, 0)
-            documents = {d["id"]: d for d in self.state()["documents"]}
-            self.assertEqual(documents[image_id]["searchCoverage"], "ready")
-            self.assertEqual(documents[unreadable]["searchCoverage"], "partial")
-            pdf_id = pdf["documents"][-1]["id"]
-            with db.transaction() as connection:
-                passages = connection.execute(
-                    "SELECT text FROM evidence_units WHERE document_id=?", (pdf_id,)
-                ).fetchall()
-                self.assertTrue(
-                    any("FICTIONAL SCANNED TABLE" in unit["text"] for unit in passages)
-                )
+            self.upload("guest-local.png", receipt_photo("Flag off"))
+            remote.assert_not_called()
+            with patch.dict(os.environ, {"TAVOMI_HOSTED_VISION": "1"}):
+                eligible = self.upload("guest-fictional.png", receipt_photo("Eligible"))
+                self.assertEqual(eligible["searchCoverage"], "ready")
+                remote.assert_called_once()
+                local.return_value = "PAN Card\nQAXTR1234Z"
+                identity = self.upload("guest-identity.png", receipt_photo("Identity"))
+                self.assertEqual(identity["searchCoverage"], "private")
+                local.return_value = ""
+                self.upload("guest-unreadable.png", receipt_photo("Unreadable"))
+                local.return_value = "Local extraction"
+                self.open_test_workspace("image-fictional-owner")
+                self.upload("private-read-by-ai.png", receipt_photo("Private workspace"))
+                self.assertEqual(remote.call_count, 2)  # a private workspace reads with the AI by default
+                local.return_value = "PAN Card\nQAXTR1234Z"
+                self.upload("private-identity.png", receipt_photo("Private identity"))
+                self.assertEqual(remote.call_count, 2)  # an identity document is never sent
+                local.return_value = "Local extraction"
+                self.act("aiReading", enabled=False)
+                self.upload("private-switched-off.png", receipt_photo("Switched off"))
+                self.assertEqual(remote.call_count, 2)  # the owner switch stops it
+            self.assertEqual(local.call_count, 7)
 
     def test_equal_amount_and_reference_do_not_override_holder_mismatch(self):
         self.open_test_workspace("two-holder-fictional-owner")

@@ -25,6 +25,12 @@ The backend allocates each document a UUID and stores the original at `<upload-r
 3. FastAPI validates the user's requested topics and filters. The configured Groq or Gloo provider receives redacted context for topic interpretation, with local interpretation available as a fallback. PostgreSQL supplies the authorised evidence and exact amounts in paise for the answer, badges and charts.
 4. Masked financial answers and feedback persist in PostgreSQL. Redis holds working context scoped to the user and case. Ten completed exchanges form one summary and ten summaries form a higher-level summary. The original evidence stays accessible. Private support activity stays outside the financial history.
 
+## Questions, the AI's terminal and checked answers
+
+A question is saved and answered in the background by the worker, so no web request waits for the AI. Earlier turns of the chat go with each question. `server/money_map.py` gathers where the money is by code, so completeness does not depend on the AI's searching. The AI works through a small terminal inside Tavomi (`server/terminal.py`): `sql` over a throwaway in-memory copy of the selected case, `cite` to compute verified figures, text filters and pipes, and wrappers for the existing evidence tools. It has no shell, Python, network, file paths, secrets or real database. The AI then writes answer blocks with slots that `server/answer_blocks.py` checks and fills, so every number on screen comes from code. See [How Tavomi works](how-tavomi-works.md).
+
+Schema changes stay additive on version 7, so the previous build can start on the same database and a release can be rolled back. Photos and scans are read by an AI service only when the operator enables it, the workspace owner has not switched it off and the page is not an identity document.
+
 ## Acceptance checks for these decisions
 
 - Sign in on a phone and the web with the same Google identity, including concurrent first sign-ins. Both sessions should resolve to exactly one user UUID. A different identity receives a different UUID.

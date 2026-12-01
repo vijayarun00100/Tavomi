@@ -334,7 +334,7 @@ class PostgreSQLIntegrationTest(unittest.TestCase):
                 con.execute("SELECT count(*) AS n FROM transaction_sources").fetchone()[
                     "n"
                 ],
-                2,
+                sum(len(row.get("evidence", [])) for row in visitor["state"]["transactions"]),
             )
             self.assertFalse(
                 con.execute(

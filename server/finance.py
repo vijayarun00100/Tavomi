@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from . import fixtures
+from . import first_steps, fixtures
 from .catalog import BRANDS, GUIDES, LABELS, TOPICS
 from .ingest import read_upload
 from .services import mask, plan_topics
@@ -304,7 +304,7 @@ def reconcile(state):
                 else (
                     "Purpose unknown"
                     if base == "unknown"
-                    else "Might be " + LABELS.get(base, base).lower()
+                    else {"debt": "Might be a loan payment", "transfer": "Might be a personal transfer"}.get(base, "Might be " + LABELS.get(base, base).lower())
                 )
             )
             if (
@@ -449,7 +449,7 @@ def format_result(lang, rows, total, scope):
     if scope == "clues":
         return local_text(
             lang,
-            f"{count} matching entr{'ies' if count != 1 else 'y'} totalling {value}. Open the labels to see which purposes are documented.",
+            f"{count} matching entr{'ies' if count != 1 else 'y'} totalling {value}. Open the source records to see the evidence.",
             f"{count} பொருந்தும் பதிவுகளின் மொத்தம் {value}. ஆதாரத்தின் நிலையைச் சரிபார்க்கவும்.",
             f"{count} मिलती हुई प्रविष्टियों का कुल {value} है। प्रमाण की स्थिति देखें।",
         )
@@ -619,10 +619,12 @@ def recipient_summary(rows, lang):
 def next_to_check(rows):
     """The unresolved payment most worth looking into, or None."""
     return min(
-        (t for t in rows if t.get("status") in ("possible", "conflict", "family")),
+        (t for t in rows if t.get("status") in ("possible", "conflict", "family")
+         and (t["direction"] == "debit" or t.get("status") == "conflict")),
         key=lambda t: (
             t.get("status") != "conflict",
             not might_be_instalment(t),
+            -t["amountPaise"],
             t.get("date", ""),
             t["id"],
         ),
@@ -642,7 +644,7 @@ def next_evidence_section(matches, key, heading, lang, documents):
     row = next_to_check(matches)
     if row:
         name = mask(row["name"])
-        details = f"{row['date']} · {name} · {inr(row['amountPaise'])}"
+        details = f"{short_date(row['date'])} · {name} · {inr(row['amountPaise'])}"
         category = row["category"]
         if row["status"] == "conflict":
             tip = conflict_tip(lang)
@@ -959,6 +961,20 @@ def direct_findings(state, q, lang, focused=None):
     """Answer the questions that need no topic search, or return None."""
     documents = state.get("documents", [])
     rows = state.get("transactions", [])
+    if not state.get("_selectionScoped") and re.search(r"\bbalance\b|இருப்பு|शेष|बैलेंस", q, re.I):
+        candidates = [{**item, "doc": doc} for doc in documents
+                      if not focused or doc["id"] == focused for item in doc.get("balances", []) if item.get("date")]
+        candidates = date_filter(q, candidates)
+        exact_day = re.search(r"\b([0-3]?\d)\s+[A-Za-z]{3,9}\b", q)
+        if exact_day:
+            candidates = [item for item in candidates if int(item["date"][8:]) == int(exact_day[1])]
+        if candidates:
+            return [finding("balance", doc["name"], local_text(
+                lang, f"Statement balance on {short_date(item['date'])}: {inr(item['amountPaise'])}.",
+                f"{short_date(item['date'])} அன்று அறிக்கையில் உள்ள இருப்பு {inr(item['amountPaise'])}.",
+                f"{short_date(item['date'])} को स्टेटमेंट का बैलेंस {inr(item['amountPaise'])} था।",
+            ), citations=[{"documentId": doc["id"], "locator": item["locator"], "label": doc["name"]}])
+                    for item in candidates[:NOTED_ROWS] for doc in [item["doc"]]]
     cited = referenced_rows(q, rows)
     if cited:
         return [finding("reference", mask(t["name"]), row_purpose(t, lang), [t]) for t in cited[:NOTED_ROWS]]
@@ -988,6 +1004,13 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     state = case_for_selection(state, selected_ids)
     q = mask(question).strip()[:2000]
     lang = language if language in ("en", "ta", "hi") else "en"
+    if first_steps.requested(q):
+        intro = local_text(lang, "I’m sorry for your loss. Here are a few practical first steps.",
+                           "உங்கள் இழப்புக்கு வருந்துகிறேன். முதலில் இவற்றைச் செய்யலாம்.",
+                           "आपके नुकसान का दुख है। शुरुआत के लिए ये कदम मदद कर सकते हैं।")
+        answer = new_answer(q, lang, intro, first_steps.sections(lang))
+        answer["generalGuidance"] = True
+        return answer
     all_rows = state.get("transactions", [])
     rows = date_filter(q, all_rows)
     last = next(
@@ -995,6 +1018,8 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
     )
     previous = [s for s in last.get("sections", []) if s.get("topic") in TOPICS]
     topics = ordered_topics(q)
+    if any(key == "lent" for key, _ in topics):
+        topics = [(key, title) for key, title in topics if key != "debt"]
     direct = None if re.search(CATEGORY_COMMAND, q, re.IGNORECASE) else direct_findings(state, q, lang, focused)
     if direct:
         return new_answer(q, lang, spoken_summary(s["text"] for s in direct), direct)
@@ -1163,6 +1188,10 @@ def build_answer(state, question, language="en", selected_ids=None, use_model=Tr
                 )
             )
             continue
+        if key == "lent":
+            matches = [t for t in matches if t["direction"] == "debit"]
+        if key == "locker" and len(matches) == 1:
+            heading = mask(matches[0]["name"])
         documented = key == "gold"
         counted = (
             [t for t in matches if t.get("documentedCategory") == "gold"]

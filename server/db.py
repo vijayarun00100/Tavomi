@@ -75,7 +75,7 @@ def init(role="tavomi_api"):
                 )
             if not db.execute(
                 """SELECT bool_and(row_security_active(table_name::regclass)) AS protected
-                    FROM unnest(ARRAY['cases','files','jobs','case_transactions','transaction_sources','history','requests','family_archive','evidence_units']) AS table_name"""
+                    FROM unnest(ARRAY['cases','files','jobs','case_transactions','transaction_sources','history','requests','family_archive','evidence_units','agent_runs']) AS table_name"""
             ).fetchone()["protected"]:
                 raise RuntimeError(
                     "PostgreSQL row-level security must apply to all case tables."
@@ -108,6 +108,9 @@ def migrate():
         f"requests (case_id {ident} REFERENCES cases(id), user_id {ident} REFERENCES users(id), key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(case_id,user_id,key))",
         f"files (id {ident} PRIMARY KEY, case_id {ident} NOT NULL REFERENCES cases(id), uploader {ident} NOT NULL REFERENCES users(id), name TEXT NOT NULL, storage_key TEXT NOT NULL, checksum TEXT NOT NULL, bytes BIGINT NOT NULL, UNIQUE(case_id,checksum))",
         f"jobs (file_id {ident} PRIMARY KEY REFERENCES files(id), status TEXT NOT NULL, lease BIGINT NOT NULL DEFAULT 0, claim TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0)",
+        f"agent_runs (id {uuid_key}, case_id {ident} NOT NULL REFERENCES cases(id) ON DELETE CASCADE, user_id {ident} NOT NULL REFERENCES users(id) ON DELETE CASCADE, chat_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, grant_digest TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', claim TEXT NOT NULL DEFAULT '', lease BIGINT NOT NULL DEFAULT 0, wake BIGINT NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT -1, checkpoint TEXT NOT NULL DEFAULT '', interaction TEXT NOT NULL DEFAULT '', reply TEXT NOT NULL DEFAULT '', answer_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', updated BIGINT NOT NULL, UNIQUE(case_id,user_id,request_id))",
+        f"agent_events (run_id {ident} NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE, sequence INTEGER NOT NULL, activity TEXT NOT NULL, PRIMARY KEY(run_id,sequence))",
+        "agent_usage (day TEXT NOT NULL, subject TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,subject))",
         f"case_transactions (case_id {ident} NOT NULL REFERENCES cases(id), id TEXT NOT NULL, position INTEGER NOT NULL, txn_date TEXT NOT NULL, amount_paise BIGINT NOT NULL CHECK(amount_paise>=0), direction TEXT NOT NULL CHECK(direction IN ('debit','credit')), category TEXT NOT NULL, document_id TEXT NOT NULL, locator TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(case_id,id))",
         f"transaction_sources (case_id {ident} NOT NULL, transaction_id TEXT NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, document_id TEXT NOT NULL, locator TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(case_id,transaction_id,kind,position), FOREIGN KEY(case_id,transaction_id) REFERENCES case_transactions(case_id,id) ON DELETE CASCADE)",
         f"evidence_units (case_id {ident} NOT NULL REFERENCES cases(id) ON DELETE CASCADE, document_id TEXT NOT NULL, position INTEGER NOT NULL, locator TEXT NOT NULL, text TEXT NOT NULL, search_text TEXT NOT NULL, PRIMARY KEY(case_id,document_id,position))",
@@ -183,6 +186,14 @@ def migrate():
                               SELECT digest,user_id,case_id,expires,archive_verified FROM sessions_with_case""")
                 db.execute("DROP TABLE sessions_with_case")
             db.execute("INSERT INTO tavomi_schema(version) VALUES(7)")
+        # Additive only, so the previous build still accepts schema version 7 and can be rolled back to.
+        if DSN:
+            db.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS allow_vision INTEGER NOT NULL DEFAULT 0")
+        elif not any(column["name"] == "allow_vision" for column in db.execute("PRAGMA table_info(jobs)")):
+            db.execute("ALTER TABLE jobs ADD COLUMN allow_vision INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_ready ON agent_runs(status,lease,updated)")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS agent_active_chat ON agent_runs(case_id,user_id,chat_id)
+            WHERE status IN ('queued','running','retry_scheduled','waiting_for_user','waiting_for_approval','paused')""")
         if not DSN:
             for event in ("INSERT", "UPDATE"):
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS family_member_{event}
@@ -240,7 +251,7 @@ def pan_fingerprint(pan):
 
 
 def read_case(db, case_id, lock=False):
-    suffix = (" FOR UPDATE" if lock else " FOR SHARE") if DSN else ""
+    suffix = (" FOR UPDATE" if lock else " FOR SHARE") if DSN and lock is not None else ""
     row = db.execute(
         "SELECT data,version FROM cases WHERE id=?" + suffix, (case_id,)
     ).fetchone()

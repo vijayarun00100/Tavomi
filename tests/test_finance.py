@@ -17,7 +17,7 @@ class EvidenceTotalsTest(unittest.TestCase):
         for lang, question in requests:
             clue = build_answer(case, question, lang, use_model=False)["sections"][0]
             self.assertEqual(len(clue["transactionIds"]), 1)
-            self.assertIn("2026-07-05", clue["text"])
+            self.assertIn("5 Jul 2026", clue["text"])
             self.assertIn("₹2,000", clue["text"])
             self.assertTrue(clue["offerSampleReceipt"])
         add_demo_receipt(case)

@@ -24,6 +24,13 @@ MAX_PIXELS = 24_000_000
 _render_slots = threading.BoundedSemaphore(2)
 
 
+def enable_photo(extension):
+    if extension in {".heic", ".heif"}:
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener(thumbnails=False, depth_images=False, aux_images=False)
+
+
 def preview_original(original, page, sheet, locator, indexed_text=None):
     """The calling route resolves membership and returns the same source as original download."""
     from fastapi.responses import FileResponse
@@ -295,20 +302,28 @@ def visual(image, page, count, text="", unit="Page", *, indexed_text=None):
 
 
 def read_preview(source, extension, page, sheet, locator, indexed_text=None):
-    if extension == ".csv":
+    if extension in (".ods", ".odt", ".pptx"):
+        from .office import read_office
+
+        tables, pieces = read_office(source, extension)
+        if tables:
+            titles = [title for title, _ in tables]
+            selected = choose_sheet(titles, sheet, locator)
+            return row_page(tables[selected - 1][1], titles, selected, page, locator)
+        unit = "Slide" if extension == ".pptx" else "Paragraph"
+        return row_page(([text] for _, text in pieces), [], 1, page, locator, "text", unit)
+    if extension in (".csv", ".tsv"):
         text = source_text(source)
-        try:
-            dialect = csv.Sniffer().sniff(text[:8000], delimiters=",;\t")
-        except csv.Error:
-            dialect = csv.excel
+        from .ingest import csv_dialect
+
         return row_page(
-            csv.reader(io.StringIO(text, newline=""), dialect),
+            csv.reader(io.StringIO(text, newline=""), csv_dialect(text, extension)),
             ["Sheet 1"],
             1,
             page,
             locator,
         )
-    if extension == ".txt":
+    if extension in {".txt", ".md", ".json", ".xml", ".ofx", ".eml", ".html", ".rtf"}:
         lines = io.StringIO(source_text(source), newline=None)
         return row_page(
             ([l.rstrip("\n")] for l in lines), [], 1, page, locator, "text", "Line"
@@ -349,9 +364,10 @@ def read_preview(source, extension, page, sheet, locator, indexed_text=None):
                     )
                 finally:
                     bitmap.close()
-    if extension in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
+    if extension in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".heic", ".heif"}:
         from PIL import Image, ImageOps
 
+        enable_photo(extension)
         with Image.open(source) as image:
             count = getattr(image, "n_frames", 1)
             number = min(match_number(locator, "image") or page, count)

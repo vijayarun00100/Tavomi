@@ -31,6 +31,11 @@ import { VoiceStage } from "./VoiceStage";
 import { overviewPhrases, transcriberName } from "../voice";
 
 export const languages = { en: "English", ta: "தமிழ்", hi: "हिन्दी" };
+function suggestedLanguage(question) {
+  if ((question.match(/[\u0b80-\u0bff]/g) || []).length >= 3 || /\b(?:enna seiya|maasam maasam|ovvoru maasam)\b/i.test(question)) return "ta";
+  if ((question.match(/[\u0900-\u097f]/g) || []).length >= 3 || /\b(?:har mahine|kya karu|paise bhejte)\b/i.test(question)) return "hi";
+  return null;
+}
 function flowKeyboardHint() {
   const browser = Platform.OS === "web" ? globalThis.navigator : null;
   if (Platform.OS === "ios" || /iPhone|iPad|iPod/.test(browser?.userAgent || "") ||
@@ -113,6 +118,7 @@ function QuestionEditor({
   canSend,
   wide,
   toolbar,
+  placeholder = "Type your question…",
 }) {
   const [height, setHeight] = useState(44);
   const [focused, setFocused] = useState(false);
@@ -140,7 +146,7 @@ function QuestionEditor({
         onChangeText={setQuestion}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        placeholder="Type your question…"
+        placeholder={placeholder}
         placeholderTextColor="#66718a"
         selectionColor={C.accent}
         underlineColorAndroid="transparent"
@@ -235,25 +241,33 @@ export function Composer({
   onPrepareExternalVoice,
   language,
   chooseLanguage,
+  setLanguage,
   busy,
   wide,
   medium,
   compact = false,
   hasRecords = true,
+  recordCategories,
   isSample = false,
+  waitingForAnswer = false,
 }) {
-  const shortcuts = isSample ? sampleExamples : examples;
+  const shortcuts = isSample ? sampleExamples : examples.filter(([icon]) =>
+    icon === "arrows" || !recordCategories || recordCategories.includes(icon === "wallet" ? "debt" : "gold"));
   const input = useRef(null);
   const focusOnMount = useRef(false);
   const [typing, setTyping] = useState(false);
   const [showFlowHint, setShowFlowHint] = useState(false);
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, height } = useWindowDimensions();
   const phrase = (overviewPhrases[language] || overviewPhrases.en)[
     hasRecords ? "records" : "first"
   ];
   const across = wide && !medium && fontScale < 1.45;
   const occupied = voice.active || voice.transcribing || voice.starting;
   const disabled = busy || occupied;
+  const suggested = suggestedLanguage(question);
+  const languageHint = !disabled && suggested && suggested !== language && setLanguage && <Button small kind="quiet"
+    label={"Answer in " + languages[suggested]} onPress={() => setLanguage(suggested)} />;
+  const short = height < 680;
   const transcriber = transcriberName(voiceProvider);
   const useInstalledFlow = !transcriber;
   const showEditor = compact || (!occupied && (typing || Boolean(question)));
@@ -286,9 +300,10 @@ export function Composer({
   const editor = showEditor && (
     <QuestionEditor
       input={input}
-      question={question}
+      question={waitingForAnswer ? "" : question}
       setQuestion={setQuestion}
       disabled={disabled}
+      placeholder={waitingForAnswer ? "Question in progress…" : undefined}
       canSend={canSend}
       send={() => {
         if (canSend) onAsk(question);
@@ -385,6 +400,7 @@ export function Composer({
           <QuestionEditor input={input} question={question} setQuestion={setQuestion} disabled={disabled}
             canSend={canSend} send={() => { if (canSend) onAsk(question); }} wide={wide} toolbar={toolbar} />
           {feedback && <View style={{ marginTop: 8 }}>{feedback}</View>}
+          {languageHint}
           {hasRecords && <QuestionShortcuts items={shortcuts} onAsk={onAsk} disabled={disabled} onComposer />}
         </View>
       </View>
@@ -395,7 +411,7 @@ export function Composer({
     return (
       <View
         testID="question-composer"
-        style={[box, { padding: 14, gap: 8, backgroundColor: C.pale }]}
+        style={[box, { padding: short ? 7 : 14, gap: short ? 3 : 8, backgroundColor: C.pale }]}
       >
         {editor}
         <View
@@ -415,7 +431,8 @@ export function Composer({
           )}
           {languageButton}
         </View>
-        {!!transcriber && !occupied && <T size={12} color={C.muted}>{transcriber} transcribes your audio.</T>}
+        {!!transcriber && !occupied && !short && <T size={12} color={C.muted}>{transcriber} transcribes your audio.</T>}
+        {languageHint}
         {feedback}
       </View>
     );
@@ -696,6 +713,7 @@ export function Overview({
   onFile,
   onRow,
   onUpload,
+  onFirstSteps,
   wide,
   medium,
   composer,
@@ -724,6 +742,7 @@ export function Overview({
     return (
       <View style={{ gap: wide ? 19 : 15 }}>
         {composer}
+        <View style={wrap}><Button small label="First steps" onPress={onFirstSteps} /></View>
         <FirstDocument
           wide={wide}
           isDemo={state.isDemo}
@@ -737,6 +756,7 @@ export function Overview({
   return (
     <View style={{ gap: wide ? 19 : 15 }}>
       {composer}
+      <View style={wrap}><Button small label="Case guide" onPress={() => go("Case guide")} /></View>
       <View style={{ flexDirection: stackedStats ? "column" : "row", gap: wide ? 12 : 8 }}>
         {stats.map(m => (
           <Hit key={m.go} label={m.title + ", " + m.value} onPress={() => go(m.go)}

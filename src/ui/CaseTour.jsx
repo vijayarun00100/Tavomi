@@ -6,7 +6,7 @@ export const tourSteps = [
   {
     screen: "Overview",
     title: "Start with a question",
-    body: "Choose the microphone to dictate with Wispr Flow in Tamil, Hindi or English. Review the words in the question field, then send.",
+    body: "Speak or type in Tamil, Hindi or English. Review the words in the question field, then send.",
   },
   {
     screen: "Documents",

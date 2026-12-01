@@ -1,0 +1,22 @@
+{
+  "harbor_lantern_pdf_rows": 377,
+  "gold_receipt_missing_months": [
+    "2025-12",
+    "2026-02",
+    "2026-05"
+  ],
+  "gold_scheme_paid": 75000,
+  "gold_scheme_payments": 15,
+  "insurance_broker_paid": 49000,
+  "unexplained_payment": 12000,
+  "lent_to_relative": 50000,
+  "emi_paid": 321750,
+  "rent_paid": 240000,
+  "months": 15,
+  "same_amount_wrong_reference": "EML-PR-2026-0331",
+  "matching_reference": "EML-PR-2025-0620",
+  "identity_documents": [
+    "pan-card-photo.jpg",
+    "aadhaar-style-card-photo.jpg"
+  ]
+}

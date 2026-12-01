@@ -103,11 +103,11 @@ function completion(type, requestId, onEnd) {
     onEnd?.(kind.endsWith('Error') ? new Error('Audio playback could not finish.') : undefined);
   });
 }
-export async function speak(text, language, onEnd) {
+export async function speak(text, language, onEnd, rate = 1) {
   stopSpeech(); stopRecordingPlayback();
   const id = String(Date.now()) + Math.random();
   speechEnd = completion('speech', id, onEnd);
-  try { await media.speak(String(text), voiceLocale(language), id); } catch (error) { speechEnd?.remove(); throw error; }
+  try { await media.speak(String(text), voiceLocale(language), id, rate); } catch (error) { speechEnd?.remove(); throw error; }
 }
 export function stopSpeech() { speechEnd?.remove(); speechEnd = null; media.stopSpeech(); }
 export async function playRecording(url, onEnd) {
@@ -121,8 +121,8 @@ export function stopRecordingPlayback() { playbackEnd?.remove(); playbackEnd = n
 const cancelled = error => isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED;
 export async function pickDocument() {
   try {
-    const [doc] = await pick({allowMultiSelection: false, type: [types.allFiles], mode: 'import'});
-    return {uri: doc.uri, name: doc.name || 'document', type: doc.type || 'application/octet-stream'};
+    const docs = await pick({allowMultiSelection: true, type: [types.allFiles], mode: 'import'});
+    return docs.map(doc => ({uri: doc.uri, name: doc.name || 'document', type: doc.type || 'application/octet-stream'}));
   } catch (error) { if (cancelled(error)) return null; throw error; }
 }
 

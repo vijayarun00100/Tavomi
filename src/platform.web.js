@@ -159,7 +159,7 @@ export async function stopVoice({discard = false, atLimit = false} = {}) {
   }
 }
 
-export async function speak(text, language, onEnd) {
+export async function speak(text, language, onEnd, rate = 1) {
   stopRecordingPlayback();
   const synth = window.speechSynthesis;
   if (!synth) throw new Error('Spoken answers are unavailable in this browser.');
@@ -179,15 +179,17 @@ export async function speak(text, language, onEnd) {
   const utterance = new SpeechSynthesisUtterance(String(text));
   utterance.lang = locale;
   utterance.voice = voice;
+  utterance.rate = rate;
   utterance.onend = () => onEnd?.();
   utterance.onerror = event => { if (event.error !== 'interrupted' && event.error !== 'canceled') onEnd?.(new Error('Speech playback could not finish.')); };
   synth.speak(utterance);
 }
 export function stopSpeech() { window.speechSynthesis?.cancel(); }
-export async function playRecording(url, onEnd) {
+export async function playRecording(url, onEnd, rate = 1) {
   stopSpeech();
   stopRecordingPlayback();
   playback = new Audio(url.startsWith('/') ? apiOrigin + url : url);
+  playback.playbackRate = rate;
   playback.onended = () => onEnd?.();
   playback.onerror = () => onEnd?.(new Error('This recording could not be played.'));
   await playback.play();
@@ -200,8 +202,9 @@ export async function pickDocument() {
   return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.pdf,.csv,.xls,.xlsx,.xlsm,.doc,.docx,.txt,.png,.jpg,.jpeg,.webp,.tif,.tiff';
-    input.onchange = () => resolve(input.files?.[0] || null);
+    input.accept = '.pdf,.csv,.tsv,.xls,.xlsx,.xlsm,.ods,.doc,.docx,.odt,.pptx,.zip,.txt,.md,.json,.xml,.ofx,.eml,.html,.rtf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.heic,.heif';
+    input.multiple = true;
+    input.onchange = () => resolve(Array.from(input.files || []));
     input.oncancel = () => resolve(null);
     input.click();
   });

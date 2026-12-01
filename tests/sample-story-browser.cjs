@@ -61,7 +61,7 @@ async function checkStory(page) {
   await closeDialog(page);
 
   await button(page, "Ask about Needs a receipt").click();
-  await page.getByText(/2026-07-05 · Malligai Jewellers · ₹2,000/).waitFor();
+  await page.getByText(/5 Jul 2026 · Malligai Jewellers · ₹2,000/).waitFor();
   await button(page, "Add July demo receipt").waitFor();
   await button(page, "Show Transactions transactions").click();
   await button(page, julyRow).waitFor();
@@ -157,13 +157,18 @@ async function checkPinnedComposer(page) {
     });
     assert.ok(scrolled > 0, "The chat list must scroll in a short window.");
     const after = await composer.boundingBox();
-    assert.ok(Math.abs(after.y - before.y) <= 1, "Scrolling chats moved the composer.");
+    const beforeBottom = before.y + before.height;
+    const afterBottom = after.y + after.height;
+    assert.ok(
+      Math.abs(afterBottom - beforeBottom) <= 1,
+      `Scrolling chats moved the composer’s bottom edge from ${beforeBottom} to ${afterBottom}.`,
+    );
   } finally {
     await page.setViewportSize(viewport);
   }
 }
 
-async function checkReset(page) {
+async function checkReset(page, originalDocumentCount) {
   await open(page, "Documents");
   await button(page, "Reset sample").click();
   const confirm = page.getByRole("dialog");
@@ -173,7 +178,7 @@ async function checkReset(page) {
   );
   await button(confirm, "Start again").click();
   assert.equal((await session).status(), 200);
-  await button(page, "Case documents, 3").waitFor();
+  await button(page, `Case documents, ${originalDocumentCount}`).waitFor();
   await button(page, "Chats, 0").waitFor();
   await capture(page, "6-after-reset");
 }
@@ -253,7 +258,7 @@ async function checkBrowserVoice(page) {
   assert.equal(await page.evaluate(() => window.qaRecognitionLanguage), "en-IN");
   assert.equal(asks.length, 0, "Dictation must wait for Send.");
   await button(page, "Send question").click();
-  await page.getByText(/2026-07-05 · Malligai Jewellers · ₹2,000/).waitFor();
+  await page.getByText(/5 Jul 2026 · Malligai Jewellers · ₹2,000/).waitFor();
   assert.equal(asks.length, 1);
 }
 
@@ -283,9 +288,9 @@ async function inSample(browser, viewport, check, initScript) {
       if (message.type() === "error") errors.push(message.text());
     });
     await page.goto(preview.href);
-    await exploreDemo(page);
+    const session = await exploreDemo(page);
     await openListedWorkspace(page, sampleName);
-    await check(page);
+    await check(page, session.state.documents.length);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -293,10 +298,10 @@ async function inSample(browser, viewport, check, initScript) {
 }
 
 async function runAt(browser, viewport) {
-  const story = async (page) => {
+  const story = async (page, originalDocumentCount) => {
     await checkStory(page);
     await checkChats(page);
-    await checkReset(page);
+    await checkReset(page, originalDocumentCount);
   };
   await inSample(browser, viewport, story, recordSpeech);
   const features = await (

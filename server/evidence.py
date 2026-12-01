@@ -104,15 +104,24 @@ def replace_units(connection, case_id, document_id, units):
     )
 
 
-def find_units(connection, case_id, query, document_id=None, offset=0):
+def find_units(connection, case_id, query, document_id=None, offset=0, *, allowed=None, locator=None):
     words = terms(query)
     if not words and not document_id:
         return [], False
     params = [case_id]
     scope = "case_id=?"
+    if allowed is not None:
+        if not allowed:
+            return [], False
+        ids = sorted(allowed)
+        scope += " AND document_id IN (" + ",".join("?" for _ in ids) + ")"
+        params.extend(ids)
     if document_id:
         scope += " AND document_id=?"
         params.append(document_id)
+    if locator:
+        scope += " AND (LOWER(locator)=? OR LOWER(locator) LIKE ?)"
+        params.extend((locator.casefold(), locator.casefold() + ", table %"))
     patterns = ["%" + word.replace("_", "!_") + "%" for word in words]
     expressions = ["search_text LIKE ? ESCAPE '!'" for _ in patterns]
     if expressions:
@@ -133,6 +142,17 @@ def find_units(connection, case_id, query, document_id=None, offset=0):
         (*params, *patterns, PAGE_SIZE + 1, offset),
     ).fetchall()
     return [dict(row) for row in rows[:PAGE_SIZE]], len(rows) > PAGE_SIZE
+
+
+def all_units(connection, case_id, allowed):
+    """Every stored row or passage of the allowed documents, in reading order."""
+    if not allowed:
+        return []
+    ids = sorted(allowed)
+    rows = connection.execute(
+        "SELECT document_id,locator,text FROM evidence_units WHERE case_id=? AND document_id IN ("
+        + ",".join("?" for _ in ids) + ") ORDER BY document_id,position LIMIT 20001", (case_id, *ids)).fetchall()  # one past the terminal's cap, so it can say so
+    return [dict(row) for row in rows]
 
 
 def packaged_units(document_ids):

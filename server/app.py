@@ -3,11 +3,13 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import mimetypes
 import os
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -16,7 +18,7 @@ import zipfile
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
@@ -24,12 +26,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
-from . import db, speech, worker
+from . import db, first_steps, runs, speech, worker
 from .catalog import LABELS
+from .document_facts import case_map
 from .evidence import (
     PAGE_SIZE,
     answer_coverage,
     find_units,
+    all_units,
     matching_units,
     packaged_units,
     terms,
@@ -43,6 +47,7 @@ from .finance import (
     case_for_selection,
     demo_file,
     mask,
+    new_answer,
     next_to_check,
     seed_case,
 )
@@ -52,6 +57,8 @@ from .services import (
     DictationError,
     ai_config,
     features,
+    hosted_vision,
+    identity_document,
     is_support_request,
     speech_config,
     transcribe,
@@ -62,7 +69,10 @@ MEGABYTE = 1024 * 1024
 MAX_FILE = 20_000_000
 EXTENSIONS = {
     ".csv",
+    ".tsv",
     ".xlsx",
+    ".xlsm",
+    ".ods", ".odt", ".pptx",
     ".xls",
     ".docx",
     ".doc",
@@ -72,8 +82,10 @@ EXTENSIONS = {
     ".jpeg",
     ".webp",
     ".txt",
+    ".md", ".json", ".xml", ".ofx", ".eml", ".html", ".rtf",
     ".tif",
     ".tiff",
+    ".heic", ".heif",
 }
 LANGUAGES = {"en", "hi", "ta"}
 PACKAGED_DOCUMENTS = {SAMPLE_STATEMENT, *(ident(item[0]) for item in RECEIPTS)}
@@ -89,13 +101,14 @@ FAMILY_ARCHIVE_EMAIL_DIGEST = (
 async def lifespan(_app):
     db.init()
     stop = threading.Event()
-    thread = None
+    threads = []
     if not db.DSN and os.getenv("TAVOMI_INLINE_WORKER", "1") == "1":
-        thread = threading.Thread(target=worker.run, args=(stop,), daemon=True)
-        thread.start()
+        threads = [threading.Thread(target=target, args=(stop,), daemon=True) for target in (worker.run, runs.run)]
+        for thread in threads:
+            thread.start()
     yield
     stop.set()
-    if thread:
+    for thread in threads:
         thread.join(timeout=2)
 
 
@@ -169,6 +182,10 @@ def field(body, key, maximum, allow_empty=False):
 
 
 def session(request, connection, *, case_required=True):
+    if isinstance(request, runs.Context):
+        row = runs.actor(connection, request)
+        require(row and str(row["case_id"]) == request.case_id, "This question is paused or its access changed.", 409)
+        return session_ids(row)
     token = request.headers.get("Authorization", "")
     require(
         token.startswith("Bearer ") and len(token) <= 160,
@@ -252,6 +269,7 @@ def view(connection, person, case=None):
             "caseId": cid,
             "isDemo": bool(person["demo"]),
             "isSampleCase": sample_case(case),
+            "hostedVision": hosted_vision(),
             "isFamilyArchive": bool(person.get("is_family_archive")),
             "paymentToCheckId": (next_to_check(case["transactions"]) or {}).get("id"),
             "documents": [{"folderId": None, **doc} for doc in case["documents"]],
@@ -259,6 +277,9 @@ def view(connection, person, case=None):
             "userPicture": None if person["demo"] else person["picture"],
             "role": person["role"],
             "answers": worker.current_answers(connection, person["user_id"], cid, case) if cid else [],
+            "agentRuns": runs.active_runs(connection, cid, person["user_id"]),
+            "caseMap": case_map(case),
+            "firstSteps": {language: first_steps.sections(language) for language in LANGUAGES},
         }
     )
 
@@ -368,7 +389,7 @@ def login(subject=None, name="Meena", picture=None, archive_verified=False):
 
 @app.get("/api/features")
 def capability_list():
-    return features()
+    return {**features(), "agentRuns": runs.enabled()}
 
 
 @app.get("/api/health")
@@ -496,8 +517,8 @@ def ids_in_case(body, key, case):
 
 # With a model key, anonymous visitors share these limits so a public link
 # cannot spend without end. Signed-in people are not limited.
-GUEST_AGENT_TURNS = 40
-GUEST_AGENT_TURNS_PER_DAY = 500
+GUEST_AGENT_TURNS = 240
+GUEST_AGENT_TURNS_PER_DAY = 3000
 GUEST_SPEECH_PARTS = 60
 GUEST_SPEECH_PARTS_PER_DAY = 1500
 guest_turns = Counter()
@@ -589,6 +610,7 @@ def question_progress(request_id: str, request: Request):
 
 
 def ask(request, body):
+    background = request if isinstance(request, runs.Context) else None
     question = field(body, "question", 4000)
     require(not is_support_request(question), "Open Take a Moment for private support.")
     question = mask(question)
@@ -607,7 +629,7 @@ def ask(request, body):
         person = session(request, connection)
         expected_case(request, person)
         uid, cid = person["user_id"], person["case_id"]
-        case, _ = db.read_case(connection, cid, lock=True)
+        case, _ = db.read_case(connection, cid, lock=None if background else True)
         require(
             session(request, connection)["case_id"] == cid,
             "Active case changed. Try again.",
@@ -623,7 +645,7 @@ def ask(request, body):
             parts.append(chat)
         fingerprint = db.digest(db.dumps(parts))
         params = (cid, uid, key)
-        seen = connection.execute(
+        seen = None if background else connection.execute(
             "SELECT fingerprint,claim,expires,answer_id FROM requests WHERE case_id=? AND user_id=? AND key=?",
             params,
         ).fetchone()
@@ -645,7 +667,14 @@ def ask(request, body):
             )
         answers = worker.current_answers(connection, uid, cid, case)
         focus = question_focus(raw_focus, selected, case, chat_history(answers, chat))
-        connection.execute(
+        if background:
+            run_row = connection.execute("SELECT revision,checkpoint,reply,retries FROM agent_runs WHERE id=?", (background.id,)).fetchone()
+            require(run_row, "Question run unavailable.", 409)
+            checkpoint = json.loads(run_row["checkpoint"]) if run_row["checkpoint"] and run_row["revision"] == case.get("_evidenceRevision", 0) else None
+            reply = run_row["reply"]
+            runs.update(connection, background, revision=case.get("_evidenceRevision", 0), interaction="")
+        else:
+            connection.execute(
             """INSERT INTO requests(case_id,user_id,key,fingerprint,claim,expires,activity) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(case_id,user_id,key) DO UPDATE SET
                    claim=excluded.claim,expires=excluded.expires,activity=excluded.activity""",
@@ -656,40 +685,60 @@ def ask(request, body):
                 int(time.time()) + 45,
                 json.dumps(["Checking your records"]),
             ),
-        )
+            )
 
     config = ai_config()
     # With a key the model answers everything. Applying a family category is an app command.
-    use_model = bool(config) and not re.search(CATEGORY_COMMAND, question, re.IGNORECASE)
+    use_model = bool(config) and not first_steps.requested(question) and (bool(background) or not re.search(CATEGORY_COMMAND, question, re.IGNORECASE))
     revision = case.get("_evidenceRevision", 0)
     records = case_for_selection({**case, "answers": chat_history(answers, chat)}, selected)
+    provider_documents = [doc for doc in records["documents"] if not doc.get("localOnly") and not identity_document(doc["name"])]
+    if use_model:
+        records = {**records, "documents": provider_documents}
     if focus["document"] and not any(d["id"] == focus["document"] for d in records["documents"]):
         focus["document"] = None
     answer = None
     searched_documents = set()
 
     def check_access():
-        with db.transaction() as connection:
+        with db.transaction(bool(background)) as connection:
             current = session(request, connection)
             require(current["case_id"] == cid, "Active case changed. Try again.", 409)
+            if background and not runs.renew(connection, background):
+                return False
             record = connection.execute(
                 "SELECT data FROM cases WHERE id=?", (cid,)
             ).fetchone()
             current_case = json.loads(record["data"]) if record else {}
             return current_case.get("_evidenceRevision", 0) == revision
 
-    def find_passages(query, document_id, offset):
+    def read_lines():
+        """Every row of every readable file, for sums over layouts Tavomi has no parser for. Not for selected transactions."""
+        if selected:
+            return []
+        eligible = {d["id"] for d in provider_documents}
+        builtin = [d["id"] for d in provider_documents if d["id"] in PACKAGED_DOCUMENTS]
+        with db.transaction() as connection:
+            current = session(request, connection)
+            require(current["case_id"] == cid, "Active case changed. Try again.", 409)
+            stored = all_units(connection, cid, eligible)
+        return list(packaged_units(builtin)) + stored
+
+    def find_passages(query, document_id, offset, *, locator=None):
         # A statement page can contain several payments. Use structured evidence for selected turns.
         if selected:
             return [], False
-        builtin = [d["id"] for d in case["documents"] if d["id"] in PACKAGED_DOCUMENTS]
+        eligible = {d["id"] for d in provider_documents}
+        builtin = [d["id"] for d in provider_documents if d["id"] in PACKAGED_DOCUMENTS]
         units = matching_units(packaged_units(builtin), query, document_id)
+        if locator:
+            units = [unit for unit in units if unit["locator"].casefold() == locator.casefold()]
         page = units[offset : offset + PAGE_SIZE]
         with db.transaction() as connection:
             current = session(request, connection)
             require(current["case_id"] == cid, "Active case changed. Try again.", 409)
             stored, more = find_units(
-                connection, cid, query, document_id, max(0, offset - len(units))
+                connection, cid, query, document_id, max(0, offset - len(units)), allowed=eligible, locator=locator
             )
         matches = page + stored[: PAGE_SIZE - len(page)]
         searched_documents.update(item["document_id"] for item in matches)
@@ -710,12 +759,17 @@ def ask(request, body):
         with db.transaction(True) as connection:
             current = session(request, connection)
             require(current["case_id"] == cid, "Active case changed. Try again.", 409)
+            if background:
+                runs.event(connection, background, step)
+                return
             connection.execute(
                 "UPDATE requests SET activity=? WHERE case_id=? AND user_id=? AND key=? AND claim=?",
                 (json.dumps(steps), *params, claim),
             )
 
     def release_claim(connection):
+        if background:
+            return
         connection.execute(
             "UPDATE requests SET expires=0,activity='' WHERE case_id=? AND user_id=? AND key=? AND claim=?",
             (*params, claim),
@@ -724,13 +778,27 @@ def ask(request, body):
     def give_up(detail, status):
         with db.transaction(True) as connection:
             session(request, connection)
+            if background:
+                runs.update(connection, background, status="failed", lease=0, detail=detail)
+                return
             release_claim(connection)
         raise HTTPException(status, detail)
 
+    def save_checkpoint(data):
+        with db.transaction(True) as connection:
+            require(runs.update(connection, background, checkpoint=db.dumps(data), reply="", lease=int(time.time()) + runs.LEASE),
+                    "Question is paused or stopped.", 409)
+
+    def take_call():
+        if not background:
+            return take_agent_turn(person)
+        with db.transaction(True) as connection:
+            return runs.take_call(connection, background, person)
+
     changed = "Your records changed while this was being checked. Send it again."
+    if background and not config and not first_steps.requested(question):
+        return give_up("The configured answer service is unavailable. Retry when it is configured.", 503)
     if use_model:
-        if not take_agent_turn(person):
-            give_up("This demo has reached its question limit for today.", 429)
         answer = investigate(
             config,
             records,
@@ -739,18 +807,57 @@ def ask(request, body):
             focus,
             find_passages,
             check_access,
+            read_lines=read_lines,
             selected=selected,
             publish_activity=publish_activity,
+            take_call=take_call,
+            checkpoint=checkpoint if background else None,
+            reply=reply if background else None,
+            save_checkpoint=save_checkpoint if background else None,
+            interactive=bool(background),
         )
+        if answer and answer.get("_support"):
+            with db.transaction(True) as connection:
+                person = session(request, connection)
+                if background:
+                    runs.update(connection, background, status="support", lease=0,
+                                payload=db.dumps({**body, "question": ""}), checkpoint="", reply="", interaction="", detail="")
+                    return None
+                connection.execute("UPDATE requests SET claim='',expires=0,activity='' WHERE case_id=? AND user_id=? AND key=? AND claim=?",
+                                   (*params, claim))
+                return {**view(connection, person), "support": True, "answerId": None}
+        if answer and answer.get("_failure"):
+            return give_up(answer["_failure"], 429 if "limit" in answer["_failure"] else 503)
+        if background and answer and "_retry" in answer:
+            retries = run_row["retries"] + 1
+            if retries > 4:
+                return give_up("The answer service is still unavailable. Retry when it is ready.", 503)
+            delay = max(2 ** retries, answer["_retry"])
+            with db.transaction(True) as connection:
+                runs.update(connection,background,status="retry_scheduled",lease=0,wake=int(time.time())+delay,retries=retries,
+                            detail=f"Waiting for the answer service. Retrying in {delay} seconds.")
+            return None
+        if background and answer and answer.get("_interaction"):
+            interaction = {**answer["_interaction"], "id": str(uuid.uuid4())}
+            with db.transaction(True) as connection:
+                runs.update(connection, background, interaction=db.dumps(interaction), lease=0,
+                            status="waiting_for_approval" if interaction["kind"] == "approval" else "waiting_for_user")
+            return None
         if answer is None:
             if not check_access():
-                give_up(changed, 409)
-            give_up("Tavomi couldn’t finish this answer. Send it again.", 503)
+                if background:
+                    with db.transaction(True) as connection:
+                        runs.update(connection, background, status="queued", lease=0, checkpoint="", detail="Records changed. Checking again.")
+                    return None
+                return give_up(changed, 409)
+            return give_up("Tavomi couldn’t finish this answer. Send it again.", 503)
 
     with db.transaction(True) as connection:
         person = session(request, connection)
         require(person["case_id"] == cid, "Active case changed. Try again.", 409)
-        case, version = db.read_case(connection, cid, lock=True)
+        if background and db.DSN:
+            require(connection.execute("SELECT tavomi_agent_lock_case() AS ok").fetchone()["ok"], "Question access changed.", 409)
+        case, version = db.read_case(connection, cid, lock=None if background else True)
         require(
             session(request, connection)["case_id"] == cid,
             "Active case changed. Try again.",
@@ -759,11 +866,15 @@ def ask(request, body):
         current_revision = case.get("_evidenceRevision", 0)
         answers = worker.current_answers(connection, uid, cid, case)
         if answer and current_revision != revision:
+            if background:
+                runs.update(connection, background, status="queued", lease=0, checkpoint="", detail="Records changed. Checking again.")
+                return None
             release_claim(connection)
             return JSONResponse({"detail": changed}, status_code=409)
         if answer:
             answer["answerMode"] = "agent"
-            answer["steps"] = steps[-12:]
+            answer["steps"] = steps[-12:] if not background else [row["activity"] for row in reversed(connection.execute(
+                "SELECT activity FROM agent_events WHERE run_id=? ORDER BY sequence DESC LIMIT 12",(background.id,)).fetchall())]
             answer["_searchedDocuments"] = sorted(searched_documents)
         else:
             answer = build_answer(
@@ -782,18 +893,157 @@ def ask(request, body):
         coverage = answer_coverage(case_for_selection(case, selected), answer)
         if coverage:
             answer["coverage"] = coverage
-        done = connection.execute(
+        if not background:
+            done = connection.execute(
             """UPDATE requests SET claim='',expires=0,activity='',answer_id=?
                WHERE case_id=? AND user_id=? AND key=? AND claim=?""",
             (answer["id"], *params, claim),
-        )
-        require(
-            done.rowcount == 1, "This question was retried in another request.", 409
-        )
+            )
+            require(done.rowcount == 1, "This question was retried in another request.", 409)
         answers.append(answer)
         db.save_history(connection, uid, cid, answers)
         db.conversation(cid, uid, version, answers)
+        if background:
+            require(runs.update(connection, background, status="succeeded", lease=0, checkpoint="", reply="", detail="",
+                                answer_id=answer["id"]), "Question is paused or stopped.", 409)
+            return None
         return {**view(connection, person, case), "answerId": answer["id"]}
+
+
+def store_note(case, body):
+    note_id = field(body, "id", 100, True) or str(uuid.uuid4())
+    status = body.get("status", "open")
+    require(isinstance(status, str) and status.lower() in {"open", "contacted", "submitted"}, "Choose a valid note status.")
+    note = {"id": note_id, "title": mask(field(body, "title", 180)),
+            "text": mask(field(body, "text", 16000, True)), "status": status.lower()}
+    case["notes"] = [n for n in case["notes"] if n["id"] != note_id] + [note]
+
+
+def set_category(case, body):
+    ids = ids_in_case(body, "ids", case)
+    category = field(body, "category", 48)
+    require(ids and category in LABELS, "Choose transactions and a valid category.")
+    for row in case["transactions"]:
+        if row["id"] in ids:
+            row["familyCategory"] = category
+    worker.evidence_changed(case)
+
+
+@app.post("/api/agent-runs", status_code=202)
+def enqueue_run(request: Request, body: dict):
+    require(runs.enabled(), "Background questions are unavailable.", 503)
+    raw_question = field(body, "question", 4000)
+    require(not is_support_request(raw_question), "Open Take a Moment for private support.")
+    language = body.get("language", "en")
+    require(isinstance(language, str) and language in LANGUAGES, "Unsupported conversation language.")
+    request_id, chat = field(body, "requestId", 128), field(body, "chatId", 64)
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        cid, uid = person["case_id"], person["user_id"]
+        case, _ = db.read_case(connection, cid, lock=True)
+        require(session(request, connection)["case_id"] == cid, "The workspace changed.", 409)
+        selected = ids_in_case(body, "selectedIds", case)
+        focus = body.get("focus", {})
+        question_focus(focus, selected, case, chat_history(worker.current_answers(connection, uid, cid, case), chat))
+        payload = {"question": mask(raw_question), "language": language, "chatId": chat,
+                   "requestId": request_id, "selectedIds": selected, "focus": dict(sorted(focus.items()))}
+        fingerprint = db.digest(db.dumps(payload))
+        prior = connection.execute("SELECT * FROM agent_runs WHERE case_id=? AND user_id=? AND request_id=?",
+                                   (cid, uid, request_id)).fetchone()
+        if prior:
+            require(prior["fingerprint"] == fingerprint, "This request ID belongs to another question.", 409)
+            return runs.snapshot(connection, prior)
+        busy = connection.execute("""SELECT id FROM agent_runs WHERE case_id=? AND user_id=? AND chat_id=?
+            AND status IN ('queued','running','retry_scheduled','waiting_for_user','waiting_for_approval','paused')""", (cid, uid, chat)).fetchone()
+        require(not busy, "Finish or stop the current question in this chat first.", 409)
+        run_id = str(uuid.uuid4())
+        grant = db.digest(request.headers["Authorization"][7:])
+        connection.execute("""INSERT INTO agent_runs(id,case_id,user_id,chat_id,request_id,fingerprint,grant_digest,payload,updated)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (run_id,cid,uid,chat,request_id,fingerprint,grant,db.dumps(payload),int(time.time())))
+        row = connection.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+        return runs.snapshot(connection, row)
+
+
+def owned_run(connection, request, run_id, *, lock=False):
+    person = session(request, connection)
+    expected_case(request, person)
+    row = connection.execute("SELECT * FROM agent_runs WHERE id=? AND case_id=? AND user_id=?" + (" FOR UPDATE" if lock and db.DSN else ""),
+                             (str(run_id), person["case_id"], person["user_id"])).fetchone()
+    require(row, "Question run not found.", 404)
+    return person, row
+
+
+@app.get("/api/agent-runs/{run_id}/events")
+def run_events(run_id: uuid.UUID, request: Request, after: int = Query(0, ge=0)):
+    with db.transaction() as connection:
+        _, row = owned_run(connection, request, run_id)
+        return runs.snapshot(connection, row, after)
+
+
+@app.post("/api/agent-runs/{run_id}/{command}")
+def control_run(run_id: uuid.UUID, command: str, request: Request, body: dict):
+    require(command in {"stop", "retry", "reply", "detail"}, "Unknown question action.", 404)
+    with db.transaction(True) as connection:
+        person = session(request, connection)
+        case, _ = db.read_case(connection, person["case_id"], lock=True)
+        person, row = owned_run(connection, request, run_id, lock=True)
+        status, key = row["status"], str(run_id)
+        now = int(time.time())
+        grant = db.digest(request.headers["Authorization"][7:])
+        if command == "stop":
+            if status in runs.ACTIVE:
+                connection.execute("UPDATE agent_runs SET status='stopped',claim='',lease=0,interaction='',reply='',checkpoint='',updated=? WHERE id=?", (now,key))
+        else:
+            require(runs.enabled(), "Background questions are unavailable.", 503)
+            reply = ""
+            if command == "retry":
+                require(status in {"failed","paused","stopped"}, "This question is already active or complete.", 409)
+                other = connection.execute("""SELECT id FROM agent_runs WHERE case_id=? AND user_id=? AND chat_id=? AND id<>?
+                    AND status IN ('queued','running','retry_scheduled','waiting_for_user','waiting_for_approval','paused')""",
+                    (person["case_id"],person["user_id"],row["chat_id"],key)).fetchone()
+                require(not other, "Stop the other active question in this chat first.", 409)
+            elif command == "detail":
+                require(status in {"queued","running","retry_scheduled"}, "Reply to the pending question first.", 409)
+                message = field(body, "text", 1200)
+                require(not is_support_request(message), "Open Take a Moment for private support.")
+                reply = mask(message)
+            else:
+                require(status in {"waiting_for_approval","waiting_for_user"} and row["interaction"], "This question has already moved on.", 409)
+                interaction = json.loads(row["interaction"])
+                require(field(body,"interactionId",80) == interaction["id"], "This question has already moved on.", 409)
+                if status == "waiting_for_user":
+                    message = field(body,"text",1200)
+                    require(not is_support_request(message), "Open Take a Moment for private support.")
+                    reply = mask(message)
+                else:
+                    approved = body.get("approved")
+                    require(type(approved) is bool, "Choose Allow or Not now.")
+                    if approved:
+                        require(case.get("_evidenceRevision",0) == row["revision"], "Records changed. Stop this request and ask again.",409)
+                        if interaction["type"] == "note":
+                            store_note(case, {"id": key, "title": interaction["title"], "text": interaction["text"]})
+                            reply = "Visit note saved. You can open it in Visit notes."
+                        elif interaction["type"] == "categorize":
+                            set_category(case, interaction)
+                            reply = "Family category saved for the selected payments."
+                        else:
+                            raise HTTPException(422,"This action cannot be applied.")
+                        db.save_case(connection,person["case_id"],case,ledger=interaction["type"]=="categorize")
+                    else:
+                        reply = "Action declined. You can keep asking about the records in this chat."
+                    payload = json.loads(row["payload"])
+                    answer = new_answer(payload["question"],payload["language"],reply,[])
+                    answer.update(chatId=row["chat_id"],answerMode="action",selectedIds=payload["selectedIds"],
+                                  scope="selection" if payload["selectedIds"] else "workspace", _revision=case.get("_evidenceRevision",0))
+                    answers = worker.current_answers(connection,person["user_id"],person["case_id"],case)
+                    db.save_history(connection,person["user_id"],person["case_id"],answers+[answer])
+                    connection.execute("""UPDATE agent_runs SET status='succeeded',claim='',lease=0,interaction='',reply='',checkpoint='',answer_id=?,updated=? WHERE id=?""",
+                                       (answer["id"],now,key))
+                    return runs.snapshot(connection,connection.execute("SELECT * FROM agent_runs WHERE id=?", (key,)).fetchone())
+            connection.execute("UPDATE agent_runs SET status='queued',claim='',lease=0,interaction='',reply=?,grant_digest=?,detail='',retries=0,wake=0,updated=? WHERE id=?",
+                               (reply,grant,now,key))
+        return runs.snapshot(connection,connection.execute("SELECT * FROM agent_runs WHERE id=?", (key,)).fetchone())
 
 
 @app.post("/api/action")
@@ -872,16 +1122,7 @@ def action(request: Request, body: dict):
             case["_panFingerprint"] = db.pan_fingerprint(pan) if pan else ""
             worker.update_pan(case)
         elif kind == "categorize":
-            ids = ids_in_case(body, "ids", case)
-            category = field(body, "category", 48)
-            require(
-                ids and category in LABELS,
-                "Choose transactions and a valid category.",
-            )
-            for row in case["transactions"]:
-                if row["id"] in ids:
-                    row["familyCategory"] = category
-            worker.evidence_changed(case)
+            set_category(case, body)
         elif kind == "demoReceipt":
             require(
                 person["demo"] and sample_case(case),
@@ -897,20 +1138,34 @@ def action(request: Request, body: dict):
             add_demo_receipt(case, which)
             worker.evidence_changed(case, before)
         elif kind == "saveNote":
-            note_id = field(body, "id", 100, True) or str(uuid.uuid4())
-            status = body.get("status", "open")
-            require(
-                isinstance(status, str)
-                and status.lower() in {"open", "contacted", "submitted"},
-                "Choose a valid note status.",
-            )
-            note = {
-                "id": note_id,
-                "title": mask(field(body, "title", 180)),
-                "text": mask(field(body, "text", 16000, True)),
-                "status": status.lower(),
-            }
-            case["notes"] = [n for n in case["notes"] if n["id"] != note_id] + [note]
+            store_note(case, body)
+        elif kind == "firstStep":
+            key = field(body, "id", 30)
+            complete = body.get("completed")
+            require(any(key == step[0] for step in first_steps.STEPS) and type(complete) is bool, "Choose a first step.")
+            steps = set(case.get("completedFirstSteps", []))
+            (steps.add if complete else steps.discard)(key)
+            case["completedFirstSteps"] = sorted(steps)
+        elif kind == "hostedAnalysis":
+            require(person["role"] == "owner" and not person["demo"], "The workspace owner manages document analysis.",403)
+            enabled = body.get("enabled")
+            require(type(enabled) is bool, "Choose whether to use hosted document analysis.")
+            case["hostedAnalysis"] = enabled
+        elif kind == "aiReading":
+            require(person["role"] == "owner" and not person["demo"], "The workspace owner manages photo reading.", 403)
+            enabled = body.get("enabled")
+            require(type(enabled) is bool, "Choose whether an AI service may read photos and scans.")
+            case["aiReading"] = enabled
+        elif kind == "reindexRecords":
+            require(person["role"] == "owner" and not person["demo"], "Only the owner can reindex records.",403)
+            if db.DSN:
+                connection.execute("SELECT tavomi_reindex_records()")
+            else:
+                connection.execute("""UPDATE jobs SET index_only=1,status='queued',lease=0,claim='',attempts=0,allow_vision=0
+                    WHERE file_id IN (SELECT id FROM files WHERE case_id=?) AND status IN ('done','review')""",(cid,))
+            for doc in case["documents"]:
+                if connection.execute("SELECT 1 FROM files WHERE id=? AND case_id=?", (doc["id"],cid)).fetchone():
+                    doc["searchCoverage"] = "pending"
         elif kind == "deleteNote":
             note_id = field(body, "id", 100)
             case["notes"] = [n for n in case["notes"] if n["id"] != note_id]
@@ -995,17 +1250,16 @@ def checked_format(path, ext):
     with path.open("rb") as f:
         header = f.read(4096)
     valid = False
-    if ext in {".csv", ".txt"}:
+    if ext in {".csv", ".tsv", ".txt", ".md", ".json", ".xml", ".ofx", ".eml", ".html", ".rtf"}:
         valid = b"\0" not in header or header.startswith((b"\xff\xfe", b"\xfe\xff"))
     elif ext in {".doc", ".xls"}:
         valid = header.startswith(bytes.fromhex("D0CF11E0A1B11AE1"))
-    elif ext in {".docx", ".xlsx"}:
+    elif ext in {".docx", ".xlsx", ".xlsm", ".ods", ".odt", ".pptx"}:
         try:
             with zipfile.ZipFile(path) as z:
                 entries = z.infolist()
-                valid = (
-                    "word/document.xml" if ext == ".docx" else "xl/workbook.xml"
-                ) in z.namelist()
+                manifest = {".docx":"word/document.xml", ".ods":"content.xml", ".odt":"content.xml", ".pptx":"ppt/presentation.xml"}
+                valid = manifest.get(ext,"xl/workbook.xml") in z.namelist()
                 valid = (
                     valid
                     and len(entries) <= 6000
@@ -1023,12 +1277,14 @@ def checked_format(path, ext):
         valid = header.startswith((b"II*\x00", b"MM\x00*"))
     elif ext == ".webp":
         valid = header.startswith(b"RIFF") and header[8:12] == b"WEBP"
+    elif ext in {".heic", ".heif"}:
+        valid = header[4:8] == b"ftyp" and header[8:12] in {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"}
     require(
         valid, "The file does not match its extension or is too large to unpack.", 415
     )
 
 
-def store_upload(request, file, fictional=False, destination=None):
+def store_upload(request, file, fictional=False, destination=None, replaces=None):
     with db.transaction() as connection:
         person = session(request, connection)
         expected_case(request, person)
@@ -1072,6 +1328,8 @@ def store_upload(request, file, fictional=False, destination=None):
                     409,
                 )
                 case, _ = db.read_case(connection, cid, lock=True)
+                if replaces:
+                    require(any(doc["id"] == replaces for doc in case["documents"]), "Original document not found.",404)
                 destination = folder_id(case, destination)
                 require(
                     session(request, connection)["case_id"] == cid,
@@ -1120,14 +1378,13 @@ def store_upload(request, file, fictional=False, destination=None):
                     "INSERT INTO files(id,case_id,uploader,name,storage_key,checksum,bytes) VALUES(?,?,?,?,?,?,?)",
                     (document_id, cid, uid, name, key, sha.hexdigest(), size),
                 )
-                connection.execute(
-                    "INSERT INTO jobs(file_id,status) VALUES(?,'queued')",
-                    (document_id,),
-                )
+                connection.execute("INSERT INTO jobs(file_id,status,allow_vision) VALUES(?,'queued',?)",
+                                   (document_id, int(hosted_vision() and (fictional if person["demo"] else case.get("aiReading", True)))))
                 case["documents"].append(
                     {
                         "id": document_id,
                         "name": mask(name),
+                        **({"replacesDocumentId": replaces} if replaces else {}),
                         "kind": "Document",
                         "status": "processing",
                         "folderId": destination,
@@ -1145,20 +1402,85 @@ def store_upload(request, file, fictional=False, destination=None):
                 final.unlink(missing_ok=True)
 
 
+def upload_bundle(request, upload_file, fictional, destination, replaces=None):
+    require(not replaces, "Choose a single replacement file for this document.")
+    accepted, issues = None, []
+    try:
+        with zipfile.ZipFile(upload_file.file) as archive:
+            entries = [item for item in archive.infolist() if not item.is_dir()]
+            require(0 < len(entries) <= 20 and sum(item.file_size for item in entries) <= 40 * MEGABYTE,
+                    "ZIP files may contain up to 20 files and 40 MB when unpacked.",413)
+            for item in entries:
+                target = PurePosixPath(item.filename.replace("\\","/"))
+                mode = item.external_attr >> 16
+                if target.is_absolute() or ".." in target.parts or ":" in item.filename or stat.S_ISLNK(mode) or item.flag_bits & 1:
+                    issues.append(f"{mask(target.name)}: unsafe or locked archive entry.")
+                    continue
+                if target.suffix.lower() not in EXTENSIONS or item.file_size > MAX_FILE:
+                    issues.append(f"{mask(target.name)}: unsupported format or size.")
+                    continue
+                try:
+                    with io.BytesIO(archive.read(item)) as data:
+                        accepted = store_upload(request, UploadFile(data, filename=target.name), fictional, destination)
+                except (zipfile.BadZipFile, RuntimeError):
+                    issues.append(f"{mask(target.name)}: could not read the archive entry.")
+                except HTTPException as error:
+                    if error.status_code in {401,403,409}:
+                        raise
+                    issues.append(f"{mask(target.name)}: {error.detail}")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(415,"Choose a valid ZIP file.") from exc
+    require(accepted is not None, "No usable files in the archive. " + " ".join(issues)[:1000], 422)
+    return {**accepted,"uploadIssues":issues}
+
+
 @app.post("/api/upload")
 async def upload(request: Request):
     with db.transaction() as connection:
         session(request, connection)
-    async with request.form(max_files=1, max_fields=2) as form:
+    async with request.form(max_files=1, max_fields=3) as form:
         file = form.get("file")
         require(isinstance(file, UploadFile), "Choose a document.")
         return await asyncio.to_thread(
-            store_upload,
+            upload_bundle if Path(file.filename or "").suffix.lower() == ".zip" else store_upload,
             request,
             file,
             form.get("fictional") == "true",
             form.get("folderId"),
+            form.get("replacesDocumentId"),
         )
+
+
+@app.post("/api/files/{document_id}/unlock")
+def unlock_pdf(document_id: uuid.UUID, request: Request, body: dict):
+    from pypdf import PdfReader, PdfWriter
+
+    password = body.get("password")
+    require(isinstance(password,str) and 0 < len(password) <= 256, "Enter the PDF password.")
+    with db.transaction() as connection:
+        person = session(request,connection)
+        expected_case(request,person)
+        row = connection.execute("SELECT name,storage_key FROM files WHERE id=? AND case_id=?", (str(document_id),person["case_id"])).fetchone()
+        require(row and Path(row["name"]).suffix.lower() == ".pdf", "PDF not found.",404)
+        path = db.file_path(row["storage_key"])
+    try:
+        with path.open("rb") as raw, tempfile.SpooledTemporaryFile(max_size=MAX_FILE, mode="w+b") as unlocked:
+            original = PdfReader(raw)
+            require(original.is_encrypted,"This PDF does not need unlocking.")
+            require(original.decrypt(password),"The PDF password did not match.",422)
+            require(len(original.pages) <= 60,"Split the unlocked PDF into at most 60 pages per upload.",413)
+            writer = PdfWriter()
+            for page in original.pages:
+                writer.add_page(page)
+            writer.write(unlocked)
+            require(unlocked.tell() <= MAX_FILE,"The unlocked PDF is over 20 MB.",413)
+            unlocked.seek(0)
+            name = Path(row["name"]).stem[:210] + " (unlocked).pdf"
+            return store_upload(request,UploadFile(unlocked,filename=name),bool(person["demo"]),body.get("folderId"),str(document_id))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422,"This PDF could not be unlocked. Check the password or upload an unlocked copy.") from exc
 
 
 @app.get("/api/files/{document_id}")
@@ -1286,6 +1608,19 @@ def invite(request: Request):
             (db.digest(token), person["case_id"], int(time.time()) + 86400),
         )
         return {"inviteToken": token, "expiresIn": 86400}
+
+
+@app.get("/api/cases/members")
+def list_members(request: Request):
+    with db.transaction() as connection:
+        person = session(request, connection)
+        expected_case(request, person)
+        require(not person["demo"], "Sign in to see family access.", 403)
+        rows = connection.execute("SELECT * FROM tavomi_case_members()").fetchall() if db.DSN else connection.execute(
+            """SELECT m.user_id,u.name,m.role,(SELECT COUNT(*) FROM files f WHERE f.case_id=m.case_id AND f.uploader=m.user_id) AS uploads
+            FROM members m JOIN users u ON u.id=m.user_id WHERE m.case_id=? ORDER BY m.role DESC,u.name""",
+            (person["case_id"],)).fetchall()
+        return [{"id": str(row["user_id"]), "name": mask(row["name"]), "role": row["role"], "uploads": row["uploads"]} for row in rows]
 
 
 @app.post("/api/cases/join")

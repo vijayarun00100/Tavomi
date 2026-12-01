@@ -1,0 +1,8 @@
+FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY
+Sunpetal Life Assurance
+Date: 2026-06-22
+Reference: TVM-L0622
+Amount: INR 12,000.00
+Purpose: Life insurance premium
+Direction: debit
+This record documents a payment only, not current holdings, coverage or outstanding debt.

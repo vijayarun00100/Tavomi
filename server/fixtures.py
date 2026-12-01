@@ -22,6 +22,31 @@ SEED_ROWS = [
     ("2026-07-05", SHOP, 200000, "debit", "TVM-G0705", SHOP_VPA),
     ("2026-07-12", "DEMO INDUSTRIES DIV", 86000, "credit", "TVM-D0712", ""),
 ]
+# Fictional supporting records: each one matches an exact statement reference.
+EXTRA_RECORDS = [
+    ("2026-05-20", "Moonfern Life Cover", 324000, "debit", "TVM-I0520", "insurance", "Term insurance premium"),
+    ("2026-06-20", "Moonfern Life Cover", 324000, "debit", "TVM-I0620", "insurance", "Term insurance premium"),
+    ("2026-06-22", "Sunpetal Life Assurance", 1200000, "debit", "TVM-L0622", "insurance", "Life insurance premium"),
+    ("2026-05-10", "Meadow Loan Services", 150000, "debit", "TVM-E0510", "debt", "Personal loan EMI repayment"),
+    ("2026-06-10", "Meadow Loan Services", 150000, "debit", "TVM-E0610", "debt", "Personal loan EMI repayment"),
+    ("2026-06-15", "Paper Kite Securities", 1000000, "debit", "TVM-S0615", "stocks", "Share purchase via brokerage account"),
+    ("2026-06-25", "Fictional Tax Department", 500000, "debit", "TVM-T0625", "tax", "Income tax payment challan"),
+    ("2026-07-02", "Fictional Tax Department", 125000, "credit", "TVM-T0702", "tax", "Income tax refund advice"),
+]
+for date, name, amount, direction, ref, category, purpose in EXTRA_RECORDS:
+    SEED_ROWS.append((date, name, amount, direction, ref, ""))
+
+
+def supporting_documents():
+    return [{
+        "id": ident(ref + "-evidence"), "name": purpose + " - " + ref + ".txt",
+        "kind": "receipt", "recordType": "receipt", "status": "ready",
+        "detail": name + " · " + date, "sourceLabel": "Fictional supporting record",
+        "lines": [{"reference": ref, "amountPaise": amount, "category": category,
+                   "name": name, "date": date, "description": purpose, "locator": "Line 6"}],
+    } for date, name, amount, direction, ref, category, purpose in EXTRA_RECORDS]
+
+
 RECEIPTS = [
     ("May scheme receipt", "2026-05-05", "TVM-G0505", "Gold scheme instalment", "gold"),
     (
@@ -74,12 +99,14 @@ def seed_case():
             "name": "Family current account.csv",
             "kind": "statement",
             "status": "ready",
-            "detail": "May – July 2026 · 6 entries",
+            "detail": f"May – July 2026 · {len(SEED_ROWS)} entries",
             "sourceLabel": "Fictional statement",
         },
         receipt(0),
         receipt(1),
     ]
+    documents.extend(supporting_documents())
+    categories = {row[4]: row[5] for row in EXTRA_RECORDS}
     transactions = []
     for i, (date, name, paise, direction, ref, party) in enumerate(SEED_ROWS, 2):
         category = (
@@ -87,6 +114,7 @@ def seed_case():
             if direction == "credit"
             else ("unknown" if name == SHOP else "transfer")
         )
+        category = categories.get(ref, category)
         transactions.append(
             {
                 "id": ident(ref),
@@ -132,4 +160,12 @@ def demo_file(doc_id):
         if doc_id == ident(title):
             text = f"FICTIONAL DEMO RECORD\n{SHOP}\nReceipt date: {date}\nReference: {ref}\nAmount: INR 2,000.00\nPurpose: {purpose}\nPayee identifier: {SHOP_VPA}\n"
             return text.encode(), title + ".txt", "text/plain"
+    for record, doc in zip(EXTRA_RECORDS, supporting_documents()):
+        if doc_id == doc["id"]:
+            date, name, amount, direction, ref, category, purpose = record
+            text = (f"FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY\n{name}\n"
+                    f"Date: {date}\nReference: {ref}\nAmount: INR {amount / 100:,.2f}\n"
+                    f"Purpose: {purpose}\nDirection: {direction}\n"
+                    "This record documents a payment only, not current holdings, coverage or outstanding debt.\n")
+            return text.encode(), doc["name"], "text/plain"
     raise FileNotFoundError("Unknown sample document")

@@ -1,0 +1,8 @@
+FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY
+Meadow Loan Services
+Date: 2026-06-10
+Reference: TVM-E0610
+Amount: INR 1,500.00
+Purpose: Personal loan EMI repayment
+Direction: debit
+This record documents a payment only, not current holdings, coverage or outstanding debt.

@@ -1,0 +1,15 @@
+Date,Name,Debit,Credit,Reference,Payee identifier
+2026-05-05,Malligai Jewellers,2000.00,,TVM-G0505,malligai.example@demo
+2026-05-17,R. Kumar,750.00,,TVM-U0517,
+2026-06-05,Malligai Jewellers,2000.00,,TVM-G0605,malligai.example@demo
+2026-06-17,R. Kumar,750.00,,TVM-U0617,
+2026-07-05,Malligai Jewellers,2000.00,,TVM-G0705,malligai.example@demo
+2026-07-12,DEMO INDUSTRIES DIV,,860.00,TVM-D0712,
+2026-05-20,Moonfern Life Cover,3240.00,,TVM-I0520,
+2026-06-20,Moonfern Life Cover,3240.00,,TVM-I0620,
+2026-06-22,Sunpetal Life Assurance,12000.00,,TVM-L0622,
+2026-05-10,Meadow Loan Services,1500.00,,TVM-E0510,
+2026-06-10,Meadow Loan Services,1500.00,,TVM-E0610,
+2026-06-15,Paper Kite Securities,10000.00,,TVM-S0615,
+2026-06-25,Fictional Tax Department,5000.00,,TVM-T0625,
+2026-07-02,Fictional Tax Department,,1250.00,TVM-T0702,

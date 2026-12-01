@@ -1,0 +1,7 @@
+FICTIONAL DEMO RECORD
+Malligai Jewellers
+Receipt date: 2026-06-05
+Reference: TVM-G0605
+Amount: INR 2,000.00
+Purpose: Gold scheme instalment
+Payee identifier: malligai.example@demo

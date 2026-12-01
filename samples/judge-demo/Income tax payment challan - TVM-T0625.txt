@@ -1,0 +1,8 @@
+FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY
+Fictional Tax Department
+Date: 2026-06-25
+Reference: TVM-T0625
+Amount: INR 5,000.00
+Purpose: Income tax payment challan
+Direction: debit
+This record documents a payment only, not current holdings, coverage or outstanding debt.

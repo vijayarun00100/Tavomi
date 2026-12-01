@@ -1,0 +1,8 @@
+FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY
+Moonfern Life Cover
+Date: 2026-06-20
+Reference: TVM-I0620
+Amount: INR 3,240.00
+Purpose: Term insurance premium
+Direction: debit
+This record documents a payment only, not current holdings, coverage or outstanding debt.

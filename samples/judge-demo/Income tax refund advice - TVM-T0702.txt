@@ -1,0 +1,8 @@
+FICTIONAL DEMO RECORD - NOT A REAL ACCOUNT OR POLICY
+Fictional Tax Department
+Date: 2026-07-02
+Reference: TVM-T0702
+Amount: INR 1,250.00
+Purpose: Income tax refund advice
+Direction: credit
+This record documents a payment only, not current holdings, coverage or outstanding debt.
